@@ -30,7 +30,7 @@ from fontTools.ttLib import TTFont
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCT = "samuel-client"
 NAME = "SamuelClient"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 UPDATED = "2026-12-02"
 
 PRIMARY = "#D9480F"
@@ -46,7 +46,7 @@ FONT_PATH = Path(
 
 # Symbol geometry (1000 U master canvas, 20 U grid).
 BLOCK = dict(x=180, y=420, w=400, h=400, rx=40)
-SHAFT = [(580, 420), (740, 260)]
+SHAFT = [(640, 360), (740, 260)]
 HEAD = [(820, 180), (780, 300), (700, 220)]
 STROKE = 72
 REVERSE_STROKE = 68
@@ -313,7 +313,7 @@ def pixel_symbol(size: int, scheme: dict) -> Image.Image:
         d.line([(22, 3), (22, 9)], fill=v_col, width=2)
     elif size == 32:
         d.rounded_rectangle((1, 12, 20, 31), radius=2, fill=block_col)
-        d.line([(20, 12), (28, 4)], fill=v_col, width=3)
+        d.line([(23, 9), (28, 4)], fill=v_col, width=3)
         d.line([(28, 4), (20, 4)], fill=v_col, width=3)
         d.line([(28, 4), (28, 12)], fill=v_col, width=3)
     else:
