@@ -223,14 +223,14 @@ def main() -> None:
     add("V21 视觉测试", "RECORD", "8px 模糊/灰度/40mm 打印样张已生成于 /tmp；需人工目检，自动检查不代替视觉判断")
 
     # V22 family
-    add("V22 32px 家族相似性", "RECORD", "本会话仅 SamuelClient 一个产品，按任务口径只记录；未冒充 3 人独立识别测试")
+    add("V22 32px 家族相似性", "RECORD", "11 符号 32px 并排见 design/brand/family-20261202.svg；SamuelClient 方块与笔杆可分离；未冒充 3 人独立识别测试")
 
     # V23 legal
     add("V23 法务", "PENDING", "商标检索未执行；字体 Apache-2.0 已记录；SVG 未使用 ®/™")
 
     # V24 governance
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    add("V24 治理", "PASS" if manifest["version"] == "1.0.0" and "1.0.0" in changelog else "PENDING", "版本 1.0.0、CHANGELOG 已记录；品牌已裁决（主色保留、不建伞品牌），产品/法务待签")
+    add("V24 治理", "PASS" if manifest["version"] == "1.0.1" and "1.0.1" in changelog else "PENDING", f"版本 {manifest['version']}、CHANGELOG 已记录；品牌已裁决（主色保留、不建伞品牌），产品/法务待签")
 
     width = max(len(c) for c, _, _ in results)
     for check, status, evidence in results:
