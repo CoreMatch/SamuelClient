@@ -47,8 +47,8 @@ SamuelClient is a **cross-platform Minecraft launcher built with Wails**:
   `internal/services/mc_services.go::BuildLaunchCommand`,
   `internal/services/mc_services.go::LaunchGame`.
 - Downloads/mirror: `internal/services/mc_services.go::NewBMCLAPIService`
-  (BMCLAPI base URL), `internal/services/mc_services.go::toBMCLAPI` (URL
-  rewrite), `internal/services/mc_services.go::GetVersionList` (version
+  (BMCLAPI base URL), `internal/services/mc_services.go::NewBMCLAPIServiceWithBaseURL` (mirror
+  base URL), `internal/services/mc_services.go::GetVersionList` (version
   manifest), `internal/services/mc_services.go::GetFabricVersions`,
   `internal/services/mc_services.go::GetForgeVersions`,
   `internal/services/mc_services.go::DownloadForgeInstaller` (fabric/forge).
@@ -56,8 +56,8 @@ SamuelClient is a **cross-platform Minecraft launcher built with Wails**:
   `bindings.go::AddJavaInstallation`, `bindings.go::UpdateJavaInstallation`,
   `bindings.go::DeleteJavaInstallation`, `bindings.go::SetDefaultJavaInstallation`;
   auto-detect `internal/services/java.go::detectSystemJava`.
-- README positioning: `README.md:L3-L3 fp=e13f489d ~ A cross-platform Minecraft launcher built with [` ("cross-platform Minecraft launcher built
-  with Wails").
+- README positioning: `README.md:L8-L8 fp=c6f9b285 ~ SamuelClient is a Minecraft launcher for players managing` (the
+  earlier wording named Wails explicitly at `README.md:L3-L3 @ 5e69ca1`).
 - Commits: `4284748` (full launcher functionality), `23bf03a` (Java management),
   `da69467` (auto-detected system Java), `f87dea6` (launcher config
   persistence), `19fd6c3` (rename to Samuel Client + HRPAuth login).

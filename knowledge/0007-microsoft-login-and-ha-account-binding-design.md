@@ -5,7 +5,7 @@
 > **Implementation note (2026-11-12)**: the author unlocked implementation
 > before the Azure application / Mojang allowlist review by authorizing a
 > public-standard mock. Implemented and end-to-end verified: contract 1.2.0
-> registered in HA-Contract (`/authserver/microsoft`, `/player/microsoft-bind`,
+> registered in MC-Contract (`/authserver/microsoft`, `/player/microsoft-bind`,
 > `/player/microsoft-unbind`); server-side exchange/bind/unbind with
 > re-verification in HRPAuth-Yggdrasil-API; the local mock identity service
 > (`HRPAuth-Yggdrasil-API/tools/mcmock`, MSA/XBL/XSTS/Minecraft-Services on one
@@ -47,8 +47,8 @@ Constraints carried into the design:
 - No Microsoft-login code ships until an Azure client id exists and the
   allowlist review passes. Everything before that gate is contract draft and
   client prep only.
-- The HA-Contract draft below stays in this repository until the author
-  decides to land it; it is **not** committed to HA-Contract yet (author
+- The MC-Contract draft below stays in this repository until the author
+  decides to land it; it is **not** committed to MC-Contract yet (author
   instruction).
 - Server-side join verification (`join`/`hasJoined`, WinnerProxy) must not
   change: after the exchange the client holds an ordinary Yggdrasil session.
@@ -209,7 +209,7 @@ Keychain unavailable at runtime → migration keeps tokens where they are and
 surfaces a persistent warning (implemented behavior, see ADR-0008 evidence);
 new logins warn before storing.
 
-### 6. HA-Contract draft
+### 6. MC-Contract draft
 
 The endpoint contracts (paths, auth, request/response, error codes) are
 drafted in `0007-microsoft-login-contract-draft.yaml` beside this entry.
@@ -228,7 +228,7 @@ Summary:
 - `POST /player/microsoft-unbind` (Bearer, self-service): idempotent clear.
 
 Landing procedure when the Azure gate passes: register the endpoints in
-HA-Contract `docs/api/openapi/hrpauth-yggdrasil-business.yaml` with a version
+MC-Contract `docs/api/openapi/hrpauth-yggdrasil-business.yaml` with a version
 bump, run drift verification, then implement (standard contract-first rule).
 
 ### 7. Failure-mode list (player-facing)

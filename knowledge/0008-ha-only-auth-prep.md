@@ -102,7 +102,7 @@ not depend on that gate and land now:
 - Costs: one keychain round-trip per restore/selection; a new Go dependency;
   the frontend test doubles must mock five bindings instead of two.
 - Microsoft login remains unimplemented by design; the contract draft for its
-  server endpoints lives beside ADR-0007 and is not committed to HA-Contract
+  server endpoints lives beside ADR-0007 and is not committed to MC-Contract
   yet (author instruction).
 
 ## Evidence
