@@ -51,11 +51,13 @@ type App struct {
 
 	// Match handoff state (INTEROP-SPEC §6): single pending slot plus the
 	// loopback server publishing it.
-	interopServer  *interop.Server
-	handoffMu      sync.Mutex
-	pendingHandoff *interop.HandoffPayload
-	started        bool
-	deepLink       *interop.DeepLink
+	interopServer    *interop.Server
+	handoffMu        sync.Mutex
+	pendingHandoff   *interop.HandoffPayload
+	handoffLaunching bool
+	consumedHandoffs map[string]time.Time
+	started          bool
+	deepLink         *interop.DeepLink
 }
 
 // installCancel pairs a running install's cancel func with an identity the
@@ -167,7 +169,7 @@ func (a *App) HandleDeepLinkArg(raw string) {
 	}
 
 	a.handoffMu.Lock()
-	if link.Version != interop.ProtocolVersion {
+	if !interop.SupportsVersion(link.Version) {
 		a.handoffMu.Unlock()
 		a.emit("interop:handoff", map[string]interface{}{
 			"status":  "version_mismatch",
@@ -194,7 +196,7 @@ func (a *App) followDeepLink(link *interop.DeepLink) {
 		for time.Now().Before(deadline) {
 			doc, _ := interop.LoadLiveSenderDiscovery()
 			if doc != nil {
-				if doc.ProtocolVersion != interop.ProtocolVersion {
+				if doc.ProtocolVersion != interop.ProtocolVersion || (link.Version == interop.BedWarsVersion && !doc.BedWarsLaunch) {
 					a.emit("interop:handoff", map[string]interface{}{
 						"status":  "version_mismatch",
 						"message": fmt.Sprintf("The matchmaking client speaks protocol version %d, this SamuelClient speaks %d. Please update the out-of-date app.", doc.ProtocolVersion, interop.ProtocolVersion),
@@ -203,7 +205,7 @@ func (a *App) followDeepLink(link *interop.DeepLink) {
 				}
 				payload, err := interop.FetchPendingHandoff(doc, link.HandoffID, 3*time.Second)
 				if err == nil {
-					if verr := payload.Validate(time.Now()); verr != nil {
+					if verr := payload.Validate(time.Now()); verr != nil || payload.Version != link.Version {
 						fmt.Printf("[interop] pulled handoff failed validation: %v\n", verr)
 						a.emit("interop:handoff", map[string]interface{}{
 							"status":  "invalid",
@@ -243,9 +245,32 @@ func (a *App) followDeepLink(link *interop.DeepLink) {
 // by protocol design, so it is forwarded to the UI as-is.
 func (a *App) acceptHandoff(payload *interop.HandoffPayload) error {
 	a.handoffMu.Lock()
-	if a.pendingHandoff != nil {
+	now := time.Now()
+	for id, expires := range a.consumedHandoffs {
+		if !expires.After(now) {
+			delete(a.consumedHandoffs, id)
+		}
+	}
+	if _, consumed := a.consumedHandoffs[payload.HandoffID]; consumed {
 		a.handoffMu.Unlock()
-		return interop.ErrSlotBusy
+		return nil
+	}
+	if a.pendingHandoff != nil {
+		if payload.Version != interop.BedWarsVersion {
+			a.handoffMu.Unlock()
+			return interop.ErrSlotBusy
+		}
+		if a.pendingHandoff.HandoffID == payload.HandoffID {
+			a.handoffMu.Unlock()
+			return nil
+		}
+		expires, _ := time.Parse(time.RFC3339, a.pendingHandoff.ExpiresAt)
+		if a.handoffLaunching || expires.After(now) && (payload.Version != interop.BedWarsVersion ||
+			a.pendingHandoff.Match.GroupID != payload.Match.GroupID ||
+			a.pendingHandoff.Match.ProfileUUID != payload.Match.ProfileUUID) {
+			a.handoffMu.Unlock()
+			return interop.ErrSlotBusy
+		}
 	}
 	a.pendingHandoff = payload
 	a.handoffMu.Unlock()

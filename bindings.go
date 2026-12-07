@@ -934,6 +934,7 @@ func (a *App) InstallCurseForgeMod(gameDir, profileID, projectID, versionID, fin
 // LaunchGameRequest mirrors the previous POST /api/v1/launcher/launch body so
 // the frontend can keep the same field names.
 type LaunchGameRequest struct {
+	HandoffID   string `json:"handoff_id,omitempty"`
 	VersionID   string `json:"version_id"`
 	VersionType string `json:"version_type"`
 	Username    string `json:"username"`
@@ -977,6 +978,20 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		return &models.ApiResponse{Success: false, Error: "access token and client token are required"}
 	}
 
+	var bedWars services.BedWarsLaunch
+	if req.HandoffID != "" {
+		var launchErr error
+		bedWars, launchErr = a.beginBedWarsLaunch(req)
+		if launchErr != nil {
+			return &models.ApiResponse{Success: false, Error: launchErr.Error()}
+		}
+		defer func() {
+			a.handoffMu.Lock()
+			a.handoffLaunching = false
+			a.handoffMu.Unlock()
+		}()
+	}
+
 	gameDir := req.GameDir
 	if gameDir == "" {
 		gameDir = a.launcherService.ResolveGameDir()
@@ -1006,6 +1021,25 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	javaPath, err := a.prepareModpackLaunch(gameDir, req.VersionID, req.JavaPath)
 	if err != nil {
 		return &models.ApiResponse{Success: false, Error: "prepare modpack: " + err.Error()}
+	}
+	if bedWars.GroupID != 0 {
+		candidates := []string{javaPath}
+		if a.javaRepo != nil {
+			if preferred, err := a.javaRepo.GetDefault(); err == nil {
+				candidates = append(candidates, preferred.Path)
+			}
+			if installations, err := a.javaRepo.GetAll(); err == nil {
+				for _, java := range installations {
+					if !java.IsDefault {
+						candidates = append(candidates, java.Path)
+					}
+				}
+			}
+		}
+		javaPath, err = a.launcherService.BedWarsJava(gameDir, req.VersionID, candidates)
+		if err != nil {
+			return &models.ApiResponse{Success: false, Error: err.Error()}
+		}
 	}
 	authlibMeta := req.AuthlibMeta
 	if authlibMeta == "" && services.IsHRPAuthAccount(req.AuthType) {
@@ -1068,7 +1102,48 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		})
 	}
 
+	if bedWars.GroupID != 0 {
+		result := a.launcherService.LaunchBedWarsGame(config, version, account, logCallback, bedWars)
+		if result.Success {
+			a.handoffMu.Lock()
+			if a.consumedHandoffs == nil {
+				a.consumedHandoffs = make(map[string]time.Time)
+			}
+			a.consumedHandoffs[req.HandoffID] = bedWars.Expires
+			if a.pendingHandoff != nil && a.pendingHandoff.HandoffID == req.HandoffID {
+				a.pendingHandoff = nil
+			}
+			a.handoffMu.Unlock()
+		}
+		return result
+	}
 	return a.launcherService.LaunchGame(config, version, account, logCallback)
+}
+
+func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch, error) {
+	a.handoffMu.Lock()
+	defer a.handoffMu.Unlock()
+	h := a.pendingHandoff
+	if h == nil || h.HandoffID != req.HandoffID || h.Version != interop.BedWarsVersion {
+		return services.BedWarsLaunch{}, fmt.Errorf("the BedWars handoff is no longer available")
+	}
+	if a.handoffLaunching {
+		return services.BedWarsLaunch{}, fmt.Errorf("Minecraft is already launching")
+	}
+	if err := h.Validate(time.Now()); err != nil {
+		return services.BedWarsLaunch{}, err
+	}
+	normalize := func(uuid string) string { return strings.ToLower(strings.ReplaceAll(uuid, "-", "")) }
+	if !services.IsHRPAuthAccount(req.AuthType) || normalize(h.Match.ProfileUUID) != normalize(req.UUID) {
+		return services.BedWarsLaunch{}, fmt.Errorf("sign in to Samuel Client with the Armorial account for this match")
+	}
+	target := h.Match.JoinTarget
+	if target.GameVersion != req.VersionID || target.Host != req.JoinServer || target.Port != req.JoinPort {
+		return services.BedWarsLaunch{}, fmt.Errorf("the selected game version or destination does not match the BedWars assignment")
+	}
+	expires, _ := time.Parse(time.RFC3339, h.ExpiresAt)
+	a.handoffLaunching = true
+	return services.BedWarsLaunch{GroupID: h.Match.GroupID, Expires: expires}, nil
 }
 
 // ==================== Launcher config (write) ====================
