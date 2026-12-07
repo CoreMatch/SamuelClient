@@ -1,0 +1,52 @@
+name: Build RPM
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:44
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Fedora build dependencies
+        run: |
+          dnf -y --setopt=install_weak_deps=False install \
+            desktop-file-utils gcc git gtk3-devel gzip make pkgconf-pkg-config \
+            rpm-build tar webkit2gtk4.1-devel xz
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            ha-ui/package-lock.json
+            frontend/package-lock.json
+
+      - name: Build and verify RPM
+        run: packaging/rpm/build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: samuel-client-rpm-x86_64
+          path: build/bin/rpm/*.rpm
+          if-no-files-found: error

@@ -16,6 +16,9 @@ import (
 
 const updateEvent = "launcher:update"
 
+// Package releases set packageFormat at link time and update via the package manager.
+var packageFormat = "portable"
+
 type UpdateStatus struct {
 	State          string `json:"state"`
 	Version        string `json:"version"`
@@ -66,6 +69,9 @@ func (a *App) InstallUpdate() *models.ApiResponse {
 }
 
 func (a *App) startUpdateCheck() {
+	if packageFormat == "rpm" {
+		return
+	}
 	executablePath, err := os.Executable()
 	if err != nil {
 		fmt.Printf("[updater] locate executable: %v\n", err)

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Samuel Client
+Comment=Minecraft launcher for the MatchCore ecosystem
+Exec=samuel-client %u
+Icon=samuel-client
+Terminal=false
+Categories=Game;
+MimeType=x-scheme-handler/matchcore;
