@@ -30,6 +30,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Historical anchors resolve files at the cited commits.
+          fetch-depth: 0
 
       - name: Fetch anchor checker from MC-Contract
         run: |
