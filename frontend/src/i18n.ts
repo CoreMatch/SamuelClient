@@ -397,6 +397,9 @@ const en = {
   'handoff.ok': 'OK',
   'handoff.loginRequired': 'Log in to join this match',
   'handoff.login': 'Log in',
+  'handoff.accountMismatch': 'Switch to the Armorial account you used for this match.',
+  'handoff.bedWarsExpired': 'This request expired. Click rejoin in again in Arena.',
+  'handoff.requireVersion': 'Install Minecraft {version} to join this BedWars match.',
   'handoff.launchFailed': 'Could not join the match: {error}',
   'handoff.noVersion':
     'No installed game version matches this match. Install one from the Versions page, then retry.',

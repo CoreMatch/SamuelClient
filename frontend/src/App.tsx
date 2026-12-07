@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Asset, type AssetId } from '@ha/ui';
 import HomeView from './components/HomeView';
 import VersionManager from './components/VersionManager';
@@ -65,6 +65,9 @@ export default function App() {
   const [selectedView, setSelectedView] = useState<string>('home');
   const [selectedVersion, setSelectedVersion] = useState<InstalledVersion | null>(readStoredVersion);
   const [currentAccount, setCurrentAccount] = useState<StoredAccount | null>(null);
+  const [accountsReady, setAccountsReady] = useState(false);
+  const autoAttempt = useRef('');
+  const launchPending = useRef(false);
   const [showLogin, setShowLogin] = useState(false);
   const [downloadTasks, setDownloadTasks] = useState<DownloadTask[]>([]);
 
@@ -95,7 +98,7 @@ export default function App() {
       if (migrationError) {
         setKeychainError(migrationError);
       }
-    });
+    }).finally(() => setAccountsReady(true));
 
     // Surface the one-shot offline-removal notice left by the migration and
     // probe the OS credential store once; both degrade readably instead of
@@ -164,14 +167,25 @@ export default function App() {
   // installed version (game_version hint > current selection > first
   // complete install) and go straight into the match server. Failures keep
   // the handoff pending so the result is not lost.
-  const joinHandoff = async (account: StoredAccount) => {
-    if (!handoff) return;
+  const joinHandoff = useCallback(async (account: StoredAccount) => {
+    if (!handoff || launchPending.current) return;
+    const bedWars = handoff.version === 2;
+    if (bedWars && Date.parse(handoff.expires_at) <= Date.now()) {
+      setJoinError(t('handoff.bedWarsExpired'));
+      return;
+    }
+    const normalize = (uuid: string) => uuid.replace(/-/g, '').toLowerCase();
+    if (bedWars && normalize(account.uuid) !== normalize(handoff.match.profile_uuid ?? '')) {
+      setJoinError(t('handoff.accountMismatch'));
+      return;
+    }
     // Tokens are hydrated from the keychain; a session without them cannot
     // join — send the user to sign in instead of launching a doomed game.
     if (!account.accessToken || !account.clientToken) {
       setShowLogin(true);
       return;
     }
+    launchPending.current = true;
     setJoiningMatch(true);
     setJoinError('');
     try {
@@ -188,17 +202,16 @@ export default function App() {
       const hint = handoff.match.join_target.game_version;
       const selectedCopy = selectedVersion && complete.find(v =>
         v.id === selectedVersion.id && (!selectedVersion.gameDir || v.game_dir === selectedVersion.gameDir));
-      const chosen =
-        (hint && selectedCopy?.id === hint && selectedCopy) ||
-        (hint && complete.find(v => v.id === hint)) ||
-        selectedCopy ||
-        complete[0];
+      const matching = (hint && selectedCopy?.id === hint && selectedCopy) ||
+        (hint && complete.find(v => v.id === hint));
+      const chosen = bedWars ? matching : matching || selectedCopy || complete[0];
       if (!chosen) {
-        setJoinError(t('handoff.noVersion'));
+        setJoinError(bedWars ? t('handoff.requireVersion', { version: hint ?? '' }) : t('handoff.noVersion'));
         return;
       }
 
       const result = await LaunchGame({
+        handoff_id: bedWars ? handoff.handoff_id : undefined,
         version_id: chosen.id,
         version_type: chosen.type,
         username: account.username,
@@ -222,7 +235,7 @@ export default function App() {
       });
 
       if (result.success) {
-        await DismissHandoff().catch(() => {});
+        if (!bedWars) await DismissHandoff().catch(() => {});
         setHandoff(null);
         setShowLogin(false);
         setSelectedView('home');
@@ -232,9 +245,22 @@ export default function App() {
     } catch {
       setJoinError(t('handoff.launchFailed', { error: 'unexpected failure' }));
     } finally {
+      launchPending.current = false;
       setJoiningMatch(false);
     }
-  };
+  }, [handoff, selectedVersion]);
+
+  useEffect(() => {
+    if (!accountsReady || handoff?.version !== 2) return;
+    const accountKey = currentAccount?.uuid ?? '';
+    const attempt = [handoff.handoff_id, accountKey, selectedVersion?.id ?? ''].join(':');
+    if (autoAttempt.current === attempt) return;
+    autoAttempt.current = attempt;
+    queueMicrotask(() => {
+      if (currentAccount) void joinHandoff(currentAccount);
+      else setShowLogin(true);
+    });
+  }, [accountsReady, currentAccount, handoff, joinHandoff, selectedVersion]);
 
   const handleHandoffJoin = () => {
     if (!currentAccount) {
@@ -262,8 +288,8 @@ export default function App() {
     setShowLogin(false);
     setSelectedView('home');
     // Auto-resume a pending match handoff after login (INTEROP-SPEC §6).
-    if (handoff) {
-      joinHandoff(savedAccount);
+    if (handoff?.version === 1) {
+      void joinHandoff(savedAccount);
     }
   };
 

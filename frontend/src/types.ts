@@ -69,6 +69,8 @@ export interface HandoffPayload {
   expires_at: string;
   match: {
     match_id: string;
+    group_id?: number;
+    profile_uuid?: string;
     mode: string;
     map_name?: string;
     join_target: HandoffJoinTarget;
