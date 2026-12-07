@@ -18,6 +18,11 @@ import (
 
 // ProtocolVersion is the protocol major implemented here.
 const ProtocolVersion = 1
+const BedWarsVersion = 2
+
+func SupportsVersion(version int) bool {
+	return version == ProtocolVersion || version == BedWarsVersion
+}
 
 // Scheme is the deep-link URL scheme registered with the OS.
 const Scheme = "matchcore"
@@ -61,11 +66,13 @@ type PlayerEntry struct {
 
 // MatchInfo describes the finished matchmaking result.
 type MatchInfo struct {
-	MatchID    string        `json:"match_id"`
-	Mode       string        `json:"mode"`
-	MapName    string        `json:"map_name,omitempty"`
-	JoinTarget JoinTarget    `json:"join_target"`
-	Players    []PlayerEntry `json:"players,omitempty"`
+	GroupID     int64         `json:"group_id,omitempty"`
+	ProfileUUID string        `json:"profile_uuid,omitempty"`
+	MatchID     string        `json:"match_id"`
+	Mode        string        `json:"mode"`
+	MapName     string        `json:"map_name,omitempty"`
+	JoinTarget  JoinTarget    `json:"join_target"`
+	Players     []PlayerEntry `json:"players,omitempty"`
 }
 
 // HandoffPayload is the v1 handoff body pushed by the sender (or pulled by
@@ -83,6 +90,7 @@ type HandoffPayload struct {
 // DiscoveryFile is the 0600 rendezvous document each process publishes
 // (INTEROP-SPEC §2).
 type DiscoveryFile struct {
+	BedWarsLaunch   bool   `json:"bedwars_launch,omitempty"`
 	App             string `json:"app"`
 	ProtocolVersion int    `json:"protocol_version"`
 	Pid             int    `json:"pid"`
@@ -113,10 +121,11 @@ const (
 )
 
 var (
-	uuidRe     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	hostnameRe = regexp.MustCompile(`(?i)^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
-	modeRe     = regexp.MustCompile(`^[a-z0-9_-]+$`)
-	gameVerRe  = regexp.MustCompile(`^[0-9a-z.\-+]+$`)
+	compactUUID = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+	uuidRe      = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	hostnameRe  = regexp.MustCompile(`(?i)^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+	modeRe      = regexp.MustCompile(`^[a-z0-9_-]+$`)
+	gameVerRe   = regexp.MustCompile(`^[0-9a-z.\-+]+$`)
 
 	// credentialKeys are rejected anywhere in the payload
 	// (INTEROP-SPEC §5 credential firewall).
@@ -127,8 +136,8 @@ var (
 // error describing the first violation; now is the reference time for the
 // expiry check.
 func (p *HandoffPayload) Validate(now time.Time) error {
-	if p.Version != ProtocolVersion {
-		return fmt.Errorf("unsupported protocol version %d (supported: %d)", p.Version, ProtocolVersion)
+	if !SupportsVersion(p.Version) {
+		return fmt.Errorf("unsupported protocol version %d", p.Version)
 	}
 	if p.HandoffID == "" || len(p.HandoffID) > MaxHandoffIDLen || !uuidRe.MatchString(p.HandoffID) {
 		return fmt.Errorf("handoff_id must be a uuid (max %d chars)", MaxHandoffIDLen)
@@ -153,6 +162,10 @@ func (p *HandoffPayload) Validate(now time.Time) error {
 	}
 
 	m := p.Match
+	if p.Version == BedWarsVersion && (m.GroupID <= 0 || m.MatchID != fmt.Sprintf("g-%d", m.GroupID) ||
+		(!uuidRe.MatchString(m.ProfileUUID) && !compactUUID.MatchString(m.ProfileUUID)) || m.JoinTarget.GameVersion == "") {
+		return fmt.Errorf("BedWars handoff requires a group, a profile UUID, and an exact game version")
+	}
 	if m.MatchID == "" || len(m.MatchID) > MaxMatchIDLen {
 		return fmt.Errorf("match.match_id required (1-%d chars)", MaxMatchIDLen)
 	}

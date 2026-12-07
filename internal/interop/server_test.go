@@ -142,7 +142,7 @@ func TestJoinRejectsCredentials(t *testing.T) {
 func TestJoinVersionMismatch(t *testing.T) {
 	srv := startTestServer(t, false)
 	p := validPayload()
-	p.Version = 2
+	p.Version = 3
 	resp := postJoin(t, srv, srv.Token(), marshalPayload(t, p))
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want 422", resp.StatusCode)
@@ -156,7 +156,7 @@ func TestJoinVersionMismatch(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body.Error.Code != ErrVersionMismatch || len(body.Error.Supported) != 1 || body.Error.Supported[0] != ProtocolVersion {
+	if body.Error.Code != ErrVersionMismatch || len(body.Error.Supported) != 2 || body.Error.Supported[0] != ProtocolVersion || body.Error.Supported[1] != BedWarsVersion {
 		t.Errorf("version mismatch body = %+v", body.Error)
 	}
 }

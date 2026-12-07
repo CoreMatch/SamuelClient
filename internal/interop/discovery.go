@@ -57,6 +57,7 @@ func WriteDiscovery(app string, port int, token string) (string, error) {
 
 	doc := DiscoveryFile{
 		App:             app,
+		BedWarsLaunch:   true,
 		ProtocolVersion: ProtocolVersion,
 		Pid:             os.Getpid(),
 		Port:            port,

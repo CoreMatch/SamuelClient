@@ -43,7 +43,7 @@ func TestPayloadValidation(t *testing.T) {
 		mutate  func(p *HandoffPayload)
 		wantSub string
 	}{
-		{"wrong version", func(p *HandoffPayload) { p.Version = 2 }, "unsupported protocol version"},
+		{"wrong version", func(p *HandoffPayload) { p.Version = 3 }, "unsupported protocol version"},
 		{"missing handoff id", func(p *HandoffPayload) { p.HandoffID = "" }, "handoff_id"},
 		{"non uuid handoff id", func(p *HandoffPayload) { p.HandoffID = "not-a-uuid" }, "handoff_id"},
 		{"long nonce", func(p *HandoffPayload) { p.Nonce = strings.Repeat("n", MaxNonceLen+1) }, "nonce"},

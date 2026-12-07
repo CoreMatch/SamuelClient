@@ -151,7 +151,7 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Version negotiation (INTEROP-SPEC §8) before anything else.
-	if payload.Version != ProtocolVersion {
+	if !SupportsVersion(payload.Version) {
 		s.onEvent("join rejected: protocol version %d", payload.Version)
 		writeVersionMismatch(w, fmt.Sprintf("protocol version %d is not supported; please update the out-of-date app", payload.Version))
 		return
@@ -255,7 +255,7 @@ func writeVersionMismatch(w http.ResponseWriter, message string) {
 		"error": map[string]interface{}{
 			"code":      ErrVersionMismatch,
 			"message":   message,
-			"supported": []int{ProtocolVersion},
+			"supported": []int{ProtocolVersion, BedWarsVersion},
 		},
 	})
 }
