@@ -23,18 +23,8 @@ func EnsureModpackJava(ctx context.Context, cache string, paths []string, major 
 		major = 8 // Mojang's older manifests do not declare javaVersion.
 	}
 	name := fmt.Sprintf("Temurin Java %d", major)
-	matches := func(path string) bool {
-		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		version, err := detectJavaVersionContext(probe, path)
-		number := strings.TrimPrefix(version, "1.")
-		number, _, _ = strings.Cut(number, ".")
-		number, _, _ = strings.Cut(number, "-")
-		actual, _ := strconv.Atoi(number)
-		return err == nil && (actual == major || (major == 16 && actual == 17))
-	}
 	for _, path := range slices.Compact(slices.Clone(paths)) {
-		if path != "" && matches(path) {
+		if path != "" && matchesJavaMajor(ctx, path, major) {
 			return path, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -65,7 +55,7 @@ func EnsureModpackJava(ctx context.Context, cache string, paths []string, major 
 	}
 	for _, entry := range entries {
 		java := filepath.Join(parent, entry.Name(), "runtime", rel)
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), "jre-") && matches(java) {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "jre-") && matchesJavaMajor(ctx, java, major) {
 			return java, nil
 		}
 	}
@@ -99,9 +89,20 @@ func EnsureModpackJava(ctx context.Context, cache string, paths []string, major 
 	if err != nil {
 		return "", fmt.Errorf("install Java %d: %w", major, err)
 	}
-	if !matches(installed.JavaPath) {
+	if !matchesJavaMajor(ctx, installed.JavaPath, major) {
 		return "", fmt.Errorf("installed Java %d cannot run on this system", major)
 	}
 	success = true
 	return installed.JavaPath, nil
+}
+
+func matchesJavaMajor(ctx context.Context, path string, major int) bool {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	version, err := detectJavaVersionContext(probe, path)
+	number := strings.TrimPrefix(version, "1.")
+	number, _, _ = strings.Cut(number, ".")
+	number, _, _ = strings.Cut(number, "-")
+	actual, _ := strconv.Atoi(number)
+	return err == nil && (actual == major || (major == 16 && actual == 17))
 }

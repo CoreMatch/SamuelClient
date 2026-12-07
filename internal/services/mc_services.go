@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"HRPMLW/internal/models"
@@ -1570,8 +1571,10 @@ func (b *BMCLAPIService) InstallVersion(ctx context.Context, versionID, gameDir 
 
 // LauncherService handles Minecraft game launching
 type LauncherService struct {
-	authService *AuthService
-	bmclService *BMCLAPIService
+	bedWarsMu    sync.Mutex
+	bedWarsGames map[string]*bedWarsProcess
+	authService  *AuthService
+	bmclService  *BMCLAPIService
 }
 
 // NewLauncherService creates a new LauncherService
@@ -2057,6 +2060,14 @@ func stripDashes(s string) string {
 // "launcher:log" event so the UI can render live launch logs without any
 // HTTP polling.
 func (l *LauncherService) LaunchGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string)) *models.ApiResponse {
+	return l.launchGame(config, version, account, logCallback, BedWarsLaunch{})
+}
+
+func (l *LauncherService) LaunchBedWarsGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
+	return l.launchGame(config, version, account, logCallback, match)
+}
+
+func (l *LauncherService) launchGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
 	// HRPAuth sessions only authenticate in-game through authlib-injector;
 	// default to the agent bundled in the binary (ADR-0009) unless an
 	// explicit jar is configured. Extraction failure aborts the launch —
@@ -2116,9 +2127,37 @@ func (l *LauncherService) LaunchGame(config models.LauncherConfig, version *mode
 		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("stderr pipe: %v", err)}
 	}
 
+	var tracked *bedWarsProcess
+	var accountKey string
+	if match.GroupID != 0 {
+		accountKey = strings.ToLower(strings.ReplaceAll(account.UUID, "-", ""))
+		targets := bedWarsTargetAddresses(config.JoinServer)
+		l.bedWarsMu.Lock()
+		defer l.bedWarsMu.Unlock()
+		if err := l.prepareBedWarsProcess(accountKey, match); err != nil {
+			logFile.Close()
+			return &models.ApiResponse{Success: false, Error: err.Error()}
+		}
+		if !match.Expires.After(time.Now()) {
+			logFile.Close()
+			return &models.ApiResponse{Success: false, Error: "the BedWars join request expired; use rejoin in again"}
+		}
+		tracked = &bedWarsProcess{
+			done: make(chan struct{}), targets: targets, port: config.JoinPort, groupID: match.GroupID,
+		}
+	}
+
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
 		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("start game: %v", err)}
+	}
+	if tracked != nil {
+		tracked.process = cmd.Process
+		if l.bedWarsGames == nil {
+			l.bedWarsGames = make(map[string]*bedWarsProcess)
+		}
+		l.bedWarsGames[accountKey] = tracked
+		go l.watchBedWarsConnection(tracked)
 	}
 
 	// Stream game output into the log file in the background. When a
@@ -2145,6 +2184,14 @@ func (l *LauncherService) LaunchGame(config models.LauncherConfig, version *mode
 		}
 		<-stdoutDone
 		cmd.Wait()
+		if tracked != nil {
+			close(tracked.done)
+			l.bedWarsMu.Lock()
+			if l.bedWarsGames[accountKey] == tracked {
+				delete(l.bedWarsGames, accountKey)
+			}
+			l.bedWarsMu.Unlock()
+		}
 		fmt.Fprintf(logFile, "\n# Process exited\n")
 	}()
 
