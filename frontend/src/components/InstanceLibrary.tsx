@@ -9,15 +9,20 @@ import {
   badgesFor,
   buildRows,
   displayName,
+  needsRepair,
   parseLastLaunchTimes,
+  parseRepairPlan,
+  parseRepairReport,
   repairReason,
   sortRows,
   type InstanceBadge,
   type InstanceRow,
+  type RepairPlan,
+  type RepairReport,
 } from '../instanceLibrary';
 import { readVersionNicknames } from '../versionNicknames';
-import { t } from '../i18n';
-import { installStepKey, stageIcon, useInstallProgress } from '../useInstallProgress';
+import { t, translateError } from '../i18n';
+import { installStepKey, repairStepKey, stageIcon, useInstallProgress } from '../useInstallProgress';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Callout } from '../ui/callout';
@@ -28,9 +33,11 @@ import { EmptyState, LoadingSkeleton } from './states';
 import {
   CancelInstall,
   CopyInstance,
+  GetInstanceRepairPlan,
   GetInstalledVersions,
   GetLastLaunchTimes,
   OpenGameDir,
+  RepairInstanceFiles,
 } from '../../wailsjs/go/main/App';
 import { services } from '../../wailsjs/go/models';
 
@@ -89,6 +96,8 @@ export default function InstanceLibrary({
   const [busyRow, setBusyRow] = useState('');
   // copyRow is the instance the copy dialog is open for (spec 0012 §6.2).
   const [copyRow, setCopyRow] = useState<InstanceRow | null>(null);
+  // repairRow is the instance the 补全文件 dialog is open for (spec 0012 §7).
+  const [repairRow, setRepairRow] = useState<InstanceRow | null>(null);
   const launchRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   // pendingFocusRef holds the copied row's key until the rescan renders it.
   const pendingFocusRef = useRef('');
@@ -199,15 +208,27 @@ export default function InstanceLibrary({
     await refreshTimes();
   };
 
+  // A finished repair can change what the disk scan reports (a missing jar is
+  // now present), so the list is rescanned and the repaired row stays selected.
+  // Focus is handed to the row when the dialog closes; the pending effect below
+  // waits for it so Radix's focus trap is never fought over (spec 0012 §7).
+  const handleRepaired = async (row: InstanceRow) => {
+    onSelectVersion({ ...row, installed: true });
+    pendingFocusRef.current = row.key;
+    await reload();
+    await refreshTimes();
+  };
+
   useEffect(() => {
     const key = pendingFocusRef.current;
-    if (!key || status !== 'ready') return;
+    // An open dialog owns the focus; the row gets it as soon as one closes.
+    if (!key || status !== 'ready' || repairRow) return;
     const node = launchRefs.current[key];
     // The new root is not rendered yet; stay pending and retry on the next pass.
     if (!node) return;
     pendingFocusRef.current = '';
     node.focus();
-  }, [status, rows]);
+  }, [status, rows, repairRow]);
 
   if (status === 'loading') {
     return (
@@ -325,7 +346,12 @@ export default function InstanceLibrary({
                       {launching ? t('instances.launching') : t('instances.launch')}
                     </Button>
                     {reason && (
-                      <Button variant="ghost" size="sm" disabled title={t('instances.repairDisabled')}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title={t('instances.completeFiles')}
+                        onClick={() => { onSelectVersion(row); setRepairRow(row); }}
+                      >
                         <Hammer size={15} aria-hidden /> {t('instances.repair')}
                       </Button>
                     )}
@@ -357,6 +383,14 @@ export default function InstanceLibrary({
                             type="button"
                             role="menuitem"
                             className="flex items-center gap-2 rounded px-3 py-2 text-left text-sm text-ink hover:bg-white/6"
+                            onClick={() => { setOpenMenuKey(''); setRepairRow(row); }}
+                          >
+                            <Hammer size={15} aria-hidden /> {t('instances.completeFiles')}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="flex items-center gap-2 rounded px-3 py-2 text-left text-sm text-ink hover:bg-white/6"
                             onClick={() => void handleOpenFolder(row)}
                           >
                             <FolderOpen size={15} aria-hidden /> {t('instances.openFolder')}
@@ -371,6 +405,14 @@ export default function InstanceLibrary({
           })}
         </ul>
       </div>
+      {repairRow && (
+        <RepairFilesDialog
+          row={repairRow}
+          label={displayName(repairRow, nicknames)}
+          onClose={() => setRepairRow(null)}
+          onRepaired={() => void handleRepaired(repairRow)}
+        />
+      )}
       {copyRow && (
         <CopyInstanceDialog
           row={copyRow}
@@ -557,6 +599,195 @@ function CopyInstanceDialog({
           >
             {phase === 'copying' ? t('copy.copying') : t('copy.start')}
           </Button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+// RepairFilesDialog is 补全文件 (spec 0012 §7). It reads the authoritative
+// comparison first and shows the evidence, so the player confirms what will be
+// touched before anything is written. A plan with no action says "nothing to
+// repair" and issues no write; the run itself is the same task-tracked path an
+// install uses, keyed by a task id this dialog keeps for 重试.
+function RepairFilesDialog({
+  row,
+  label,
+  onClose,
+  onRepaired,
+}: {
+  row: InstanceRow;
+  label: string;
+  onClose: () => void;
+  onRepaired: () => void;
+}) {
+  const [phase, setPhase] = useState<'planning' | 'ready' | 'running' | 'done' | 'cancelled' | 'plan-failed' | 'run-failed'>('planning');
+  const [plan, setPlan] = useState<RepairPlan | null>(null);
+  const [report, setReport] = useState<RepairReport | null>(null);
+  const [error, setError] = useState('');
+  const [taskID, setTaskID] = useState('');
+  const cancelRequested = useRef(false);
+  const { progress, clearProgress } = useInstallProgress();
+  const activeProgress = phase === 'running' && taskID ? progress[taskID] ?? null : null;
+
+  const readPlan = useCallback(async () => {
+    setPhase('planning');
+    setError('');
+    setPlan(null);
+    try {
+      const result = await GetInstanceRepairPlan(row.gameDir ?? '', row.id);
+      const next = result.success ? parseRepairPlan(result.data) : null;
+      if (!next) {
+        // An unreadable list must not look like a clean bill of health.
+        throw new Error(result.error || t('common.unknownError'));
+      }
+      setPlan(next);
+      setPhase('ready');
+    } catch (err) {
+      setError(translateError(err instanceof Error ? err.message : String(err), 'common.unknownError'));
+      setPhase('plan-failed');
+    }
+  }, [row.gameDir, row.id]);
+
+  useEffect(() => {
+    void readPlan();
+  }, [readPlan]);
+
+  const start = async () => {
+    if (!plan || !needsRepair(plan)) return;
+    clearProgress();
+    setError('');
+    cancelRequested.current = false;
+    // 重试 reuses the id, so the download centre row and this bar stay one run.
+    const id = taskID || `repair-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    setTaskID(id);
+    setPhase('running');
+    try {
+      const result = await RepairInstanceFiles(id, row.gameDir ?? '', row.id);
+      if (!result.success) throw new Error(result.error || t('common.unknownError'));
+      const next = parseRepairReport(result.data);
+      if (!next) throw new Error(t('common.unknownError'));
+      setReport(next);
+      setPhase('done');
+      onRepaired();
+    } catch (err) {
+      if (cancelRequested.current) {
+        clearProgress();
+        setPhase('cancelled');
+      } else {
+        setError(translateError(err instanceof Error ? err.message : String(err), 'common.unknownError'));
+        setPhase('run-failed');
+      }
+    }
+  };
+
+  const cancel = () => {
+    if (!taskID) return;
+    cancelRequested.current = true;
+    void CancelInstall(taskID);
+  };
+
+  const counts = plan?.counts;
+
+  return (
+    <Dialog
+      open
+      onOpenChange={next => { if (!next && phase !== 'running') onClose(); }}
+      title={t('repair.title', { name: label })}
+      closeLabel={t('common.close')}
+    >
+      <div className="space-y-4">
+        <p className="wrap-anywhere text-sm text-ink-muted">{row.gameDir || t('instances.folderUnknown')} · {row.id}</p>
+        {phase === 'planning' && (
+          <div className="space-y-3">
+            <p className="text-sm text-ink-muted">{t('repair.planning')}</p>
+            <LoadingSkeleton rows={3} />
+          </div>
+        )}
+        {phase === 'plan-failed' && <Callout tone="danger">{t('repair.planFailed', { error })}</Callout>}
+        {phase === 'ready' && counts && (
+          <>
+            <p className="text-sm text-ink-muted">{t('repair.hint')}</p>
+            <p className="text-sm text-ink">{t('repair.checked', { checked: counts.checked })}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {counts.ok > 0 && <Badge tone="neutral">{`${t('repair.stateOk')} ${counts.ok}`}</Badge>}
+              {counts.missing > 0 && <Badge tone="warning">{`${t('repair.stateMissing')} ${counts.missing}`}</Badge>}
+              {counts.size_mismatch > 0 && <Badge tone="warning">{`${t('repair.stateSizeMismatch')} ${counts.size_mismatch}`}</Badge>}
+              {counts.hash_mismatch > 0 && <Badge tone="danger">{`${t('repair.stateHashMismatch')} ${counts.hash_mismatch}`}</Badge>}
+              {counts.unverifiable > 0 && <Badge tone="info">{`${t('repair.stateUnverifiable')} ${counts.unverifiable}`}</Badge>}
+              {counts.preserved > 0 && <Badge tone="neutral">{`${t('repair.statePreserved')} ${counts.preserved}`}</Badge>}
+            </div>
+            {needsRepair(plan) ? (
+              <>
+                <Callout tone="warning">
+                  <span>{t('repair.willFix', { actions: counts.actions })}</span>
+                </Callout>
+                {counts.unrestorable > 0 && (
+                  <p className="text-sm text-warn">{t('repair.unrestorable', { count: counts.unrestorable })}</p>
+                )}
+              </>
+            ) : (
+              <Callout tone="info">
+                <span>{t('repair.noop')}</span>
+              </Callout>
+            )}
+            {(plan?.notes.length ?? 0) > 0 && (
+              <ul className="space-y-1 text-sm text-ink-muted">
+                {plan?.notes.map(note => (
+                  <li key={note}>· {t('repair.note')}: {note}</li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        {phase === 'running' && (
+          <div>
+            <span className="mb-2 inline-flex items-center gap-2 text-sm text-ink-muted">
+              {stageIcon(activeProgress?.stage || '')}
+              {t(repairStepKey(activeProgress?.stage || ''))}
+            </span>
+            <Progress value={activeProgress?.pct ?? null} />
+            <div className="mt-3 flex justify-end">
+              <Button variant="secondary" onClick={cancel}>{t('common.cancel')}</Button>
+            </div>
+          </div>
+        )}
+        {phase === 'cancelled' && <Callout tone="warning">{t('repair.cancelled')}</Callout>}
+        {phase === 'run-failed' && (
+          <Callout tone="danger">{t('repair.failed', { error })}</Callout>
+        )}
+        {phase === 'done' && report && (
+          <>
+            <Callout tone={report.message === 'partial' ? 'warning' : 'info'}>
+              <span>
+                {report.message === 'noop'
+                  // A zero-action run never claims it fixed something.
+                  ? t('repair.noop')
+                  : `${t(report.message === 'partial' ? 'repair.partial' : 'repair.done')}`}
+              </span>
+            </Callout>
+            <p className="text-sm text-ink-muted">
+              {t('repair.summary', {
+                downloaded: report.summary.downloaded,
+                replaced: report.summary.replaced,
+                restored: report.summary.restored,
+              })}
+            </p>
+            {report.failures.length > 0 && (
+              <ul className="space-y-1 text-sm text-danger">
+                {report.failures.map(item => <li key={item}>· {item}</li>)}
+              </ul>
+            )}
+          </>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" disabled={phase === 'running'} onClick={onClose}>{t('common.close')}</Button>
+          {phase === 'ready' && plan && needsRepair(plan) && (
+            <Button onClick={() => void start()}>{t('repair.start')}</Button>
+          )}
+          {phase === 'run-failed' && (
+            <Button loading={false} onClick={() => void start()}>{t('common.retry')}</Button>
+          )}
         </div>
       </div>
     </Dialog>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { I18nKey } from './i18n';
 import { Asset } from '@ha/ui';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 
@@ -78,6 +79,12 @@ export function installStepKey(
     default:
       return 'install.step.jar';
   }
+}
+
+// A repair run reuses the install stage names and adds the pack refill stage, so
+// only that one needs a label of its own instead of falling back to "game jar".
+export function repairStepKey(stage: string): I18nKey {
+  return stage === 'pack-repair' ? 'packs.stage.repair' : installStepKey(stage);
 }
 
 // Graphical stage markers for install progress rows (text assists only):
