@@ -37,17 +37,17 @@ remain focused on selecting and launching a version.
 ## Evidence
 
 - Installed-row manager entry and refresh behavior:
-  `frontend/src/components/VersionManager.tsx:150-164,227-228`.
+  `frontend/src/components/VersionManager.tsx:150-164 fp=de624921,227-228`.
 - Catalog, install, and remove actions:
-  `frontend/src/components/VersionLoaderManager.tsx:34-40,56-83,85-115`.
+  `frontend/src/components/VersionLoaderManager.tsx:34-40 fp=bf8e55be,56-83,85-115`.
 - Loader-parent metadata exposed by disk scanning:
-  `bindings.go:329-338,353-405`;
-  frontend profile conversion in `frontend/src/types.ts:13-35`.
+  `bindings.go:329-338 fp=5185f13d,353-405`;
+  frontend profile conversion in `frontend/src/types.ts:13-35 fp=22bd64ca`.
 - Profile-only deletion and launcher profile cleanup:
-  `internal/services/loader_profile.go:12-42,44-70`.
+  `internal/services/loader_profile.go:12-42 fp=049e9cf2,44-70`.
 - Installed-page add/remove coverage:
-  `frontend/src/components/VersionManager.test.tsx:119-201`;
+  `frontend/src/components/VersionManager.test.tsx:119-201 fp=d58bfc1a`;
   profile preservation coverage:
-  `internal/services/loader_profile_test.go:10-74`.
+  `internal/services/loader_profile_test.go:10-74 fp=a894d2e5`.
 - Play remains launch-focused with a read-only loader display:
-  `frontend/src/components/HomeView.tsx:275-306,322,353-362`.
+  `frontend/src/components/HomeView.tsx:275-306 fp=dc1080dc,322,353-362`.

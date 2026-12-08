@@ -15,7 +15,7 @@ import (
 )
 
 func TestDownloadAssetsRetriesTransientFailures(t *testing.T) {
-	hash := strings.Repeat("ab", 20)
+	hash := wantSHA1("asset")
 	var indexAttempts, assetAttempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/index.json" {
@@ -38,7 +38,7 @@ func TestDownloadAssetsRetriesTransientFailures(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, "objects", "ab", hash)
+	path := filepath.Join(dir, "objects", hash[:2], hash)
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,10 @@ func TestDownloadAssetsRetriesTransientFailures(t *testing.T) {
 }
 
 func TestDownloadAssetsConcurrentRequests(t *testing.T) {
-	hashA, hashB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	// Objects are content-addressed, so each hash has to be the hash of the body
+	// this server is willing to return for it.
+	bodyA, bodyB := "a", "b"
+	hashA, hashB := wantSHA1(bodyA), wantSHA1(bodyB)
 	var started atomic.Int32
 	overlap := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,9 +80,13 @@ func TestDownloadAssetsConcurrentRequests(t *testing.T) {
 		if started.Add(1) == 2 {
 			close(overlap)
 		}
+		body := bodyA
+		if strings.Contains(r.URL.Path, hashB) {
+			body = bodyB
+		}
 		select {
 		case <-overlap:
-			io.WriteString(w, "x")
+			io.WriteString(w, body)
 		case <-r.Context().Done():
 		}
 	}))

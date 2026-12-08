@@ -5,6 +5,18 @@ import type { StoredAccount } from '../accountStorage';
 import { installedFromDisk, versionKey, type DiskVersion, type InstalledVersion } from '../types';
 import { readVersionNicknames } from '../versionNicknames';
 import { t } from '../i18n';
+// Loader ids, the Java picker and the launch request live in ../launch so an
+// instance row launches through this same implementation (spec 0012 §5.1).
+import {
+  DEFAULT_LAUNCH_SETTINGS,
+  JAVA_STORAGE_KEY,
+  detectLoader,
+  launchInstance,
+  pickJavaInstallation,
+  sessionGap,
+  type JavaInstallation,
+  type LaunchSettings,
+} from '../launch';
 import GetStartedChecklist from './GetStartedChecklist';
 import { Button } from '../ui/button';
 import { Select } from '../ui/select';
@@ -17,41 +29,8 @@ import {
   GetInstalledVersions,
   GetLauncherConfig,
   UpdateLauncherConfig,
-  LaunchGame,
 } from '../../wailsjs/go/main/App';
 import { EventsOn, EventsOff } from '../../wailsjs/runtime/runtime';
-
-// Loader ids mirror the backend install scheme (bindings.go): fabric-loader-<lv>-<mc>, <mc>-forge<lv>.
-interface InstalledLoader {
-  type: 'fabric' | 'forge';
-  version: string;
-}
-
-function detectLoader(versionId: string): InstalledLoader | null {
-  const fabric = versionId.match(/^fabric-loader-(.+)-([^-]+)$/);
-  if (fabric) return { type: 'fabric', version: fabric[1] };
-  const forge = versionId.match(/^(.+)-forge-?(.+)$/);
-  if (forge) return { type: 'forge', version: forge[2] };
-  return null;
-}
-
-// Shapes of the backend payloads consumed below (see bindings.go).
-interface JavaInstallation {
-  id: number;
-  path: string;
-  friendly_name: string;
-  version: string;
-  is_default: boolean;
-}
-
-// Persisted launch settings live in the backend settings table (SQLite).
-interface BackendLauncherConfig {
-  max_memory: number;
-  min_memory: number;
-  java_args: string;
-  game_width: number;
-  game_height: number;
-}
 
 // LiveLogLine is one line of game output streamed over the "launcher:log"
 // Wails event (ADR-0004).
@@ -69,23 +48,6 @@ interface HomeViewProps {
 }
 
 const STORAGE_KEY = 'launcher_settings';
-const JAVA_STORAGE_KEY = 'selected_java';
-
-interface LauncherSettings {
-  maxMemory: number;
-  minMemory: number;
-  javaArgs: string;
-  gameWidth: number;
-  gameHeight: number;
-}
-
-const DEFAULT_SETTINGS: LauncherSettings = {
-  maxMemory: 4096,
-  minMemory: 1024,
-  javaArgs: '',
-  gameWidth: 854,
-  gameHeight: 480,
-};
 
 export default function HomeView({
   selectedVersion,
@@ -96,7 +58,7 @@ export default function HomeView({
   const [versions, setVersions] = useState<InstalledVersion[]>([]);
   const [nicknames] = useState(readVersionNicknames);
   const [currentVersion, setCurrentVersion] = useState<InstalledVersion | null>(null);
-  const [settings, setSettings] = useState<LauncherSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<LaunchSettings>(DEFAULT_LAUNCH_SETTINGS);
   const [launching, setLaunching] = useState(false);
   const [launchSettingsOpen, setLaunchSettingsOpen] = useState(false);
   const [error, setError] = useState('');
@@ -140,10 +102,7 @@ export default function HomeView({
         const data = result.data as JavaInstallation[];
         setJavaInstallations(data);
         // The user's last choice wins over the auto-detected default.
-        const storedId = localStorage.getItem(JAVA_STORAGE_KEY);
-        const stored = storedId ? data.find(j => String(j.id) === storedId) : undefined;
-        const defaultJava = data.find((j: JavaInstallation) => j.is_default);
-        setSelectedJava(stored ?? defaultJava ?? data[0] ?? null);
+        setSelectedJava(pickJavaInstallation(data));
       }
     } catch (err) {
       console.error('Failed to load Java installations:', err);
@@ -197,8 +156,14 @@ export default function HomeView({
     try {
       const result = await GetLauncherConfig();
       if (!result.success || !result.data) return;
-      const cfg = result.data as BackendLauncherConfig;
-      let next: LauncherSettings = {
+      const cfg = result.data as {
+        max_memory: number;
+        min_memory: number;
+        java_args: string;
+        game_width: number;
+        game_height: number;
+      };
+      let next: LaunchSettings = {
         maxMemory: cfg.max_memory,
         minMemory: cfg.min_memory,
         javaArgs: cfg.java_args ?? '',
@@ -222,7 +187,7 @@ export default function HomeView({
     }
   };
 
-  const persistSettings = async (next: LauncherSettings) => {
+  const persistSettings = async (next: LaunchSettings) => {
     try {
       const result = await UpdateLauncherConfig({
         java_path: '',
@@ -244,7 +209,7 @@ export default function HomeView({
     }
   };
 
-  const saveSettings = (newSettings: LauncherSettings) => {
+  const saveSettings = (newSettings: LaunchSettings) => {
     setSettings(newSettings);
   };
 
@@ -253,7 +218,7 @@ export default function HomeView({
     setCurrentVersion(version || null);
   };
 
-  const handleSettingChange = (key: keyof LauncherSettings, value: number | string) => {
+  const handleSettingChange = (key: keyof LaunchSettings, value: number | string) => {
     saveSettings({
       ...settings,
       [key]: value,
@@ -267,56 +232,31 @@ export default function HomeView({
     }
     // Tokens are hydrated from the OS keychain (ADR-0008); a session without
     // them must re-authenticate instead of launching.
-    if (!currentAccount.accessToken || !currentAccount.clientToken) {
+    if (sessionGap(currentAccount)) {
       setError(t('profile.sessionExpired'));
       return;
     }
 
-    const loader = detectLoader(currentVersion.id);
     setLaunching(true);
     setError('');
     setShowLogs(true);
     setLiveLogs([]);
 
-    try {
-      // ADR-0004: the launch request (including access/client tokens) goes
-      // through the in-process Wails binding, not a local HTTP socket. Live
-      // game output arrives separately over "launcher:log" events.
-      const result = await LaunchGame({
-        version_id: currentVersion.id,
-        version_type: currentVersion.type,
-        username: currentAccount.username,
-        uuid: currentAccount.uuid,
-        access_token: currentAccount.accessToken,
-        client_token: currentAccount.clientToken,
-        auth_type: currentAccount.authType,
-        authlib_jar: '',
-        authlib_meta: '',
-        game_dir: currentVersion.gameDir ?? '',
-        java_path: selectedJava?.path ?? '',
-        loader_type: loader?.type ?? '',
-        loader_version: loader?.version ?? '',
-        join_server: '',
-        join_port: 0,
-        max_memory: settings.maxMemory,
-        min_memory: settings.minMemory,
-        java_args: settings.javaArgs,
-        game_width: settings.gameWidth,
-        game_height: settings.gameHeight,
-      });
+    // ADR-0004: the launch request (including access/client tokens) goes
+    // through the in-process Wails binding, not a local HTTP socket. Live
+    // game output arrives separately over "launcher:log" events.
+    const outcome = await launchInstance(currentVersion, currentAccount, {
+      javaPath: selectedJava?.path ?? '',
+      settings,
+    });
 
-      if (result.success) {
-        console.log('Game launched with PID:', result.data?.pid);
-        localStorage.setItem('has_launched_game', '1');
-        setHasLaunched(true);
-      } else {
-        setError(result.error || t('play.launchFailed'));
-      }
-    } catch {
-      setError(t('play.launchFailed'));
-    } finally {
-      setLaunching(false);
+    if (outcome.status === 'launched') {
+      localStorage.setItem('has_launched_game', '1');
+      setHasLaunched(true);
+    } else {
+      setError(outcome.error);
     }
+    setLaunching(false);
   };
 
   const installedLoader = currentVersion ? detectLoader(currentVersion.id) : null;

@@ -40,7 +40,7 @@ func fabricMetaFixture(t *testing.T, profileStatus, libStatus int) *httptest.Ser
 			"libraries": [
 				{
 					"name": "net.fabricmc:fabric-loader:0.15.0",
-					"downloads": {"artifact": {"path": "net/fabricmc/fabric-loader/0.15.0/fabric-loader-0.15.0.jar", "url": "%s/maven/fabric-loader.jar", "size": 11}}
+					"downloads": {"artifact": {"path": "net/fabricmc/fabric-loader/0.15.0/fabric-loader-0.15.0.jar", "url": "%s/maven/fabric-loader.jar", "size": 10}}
 				}
 			]
 		}`, srvURL)

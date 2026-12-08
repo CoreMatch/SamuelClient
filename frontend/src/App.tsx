@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Asset, type AssetId } from '@ha/ui';
 import HomeView from './components/HomeView';
+import InstanceLibrary from './components/InstanceLibrary';
 import VersionManager from './components/VersionManager';
 import ProfileView from './components/ProfileView';
 import SettingsView from './components/SettingsView';
@@ -14,16 +15,26 @@ import {
   clearStoredAccounts,
 } from './accountStorage';
 import { isPlayableVersion, type DiskVersion, type InstalledVersion, type HandoffPayload } from './types';
-import { t } from './i18n';
+import { t, initLocale, translateError } from './i18n';
 import type { I18nKey } from './i18n';
+import { launchInstance, loadLaunchContext, sessionGap } from './launch';
+import type { InstanceRow } from './instanceLibrary';
+import {
+  latestLaunchDiagnostic,
+  mergeLaunchDiagnostic,
+  mergeLaunchDiagnostics,
+  parseLaunchDiagnostics,
+  pickLaunchDiagnostic,
+} from './launchDiagnostics';
+import type { LaunchDiagnostic } from './launchDiagnostics';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Callout } from './ui/callout';
 import { TooltipProvider } from './ui/tooltip';
 import DownloadQueue from './components/DownloadQueue';
 import { UpdateDialog } from './components/UpdateDialog';
-import { updateDownloadQueue } from './downloadQueue';
-import type { DownloadProgressEvent, DownloadTask } from './downloadQueue';
+import { mergeServerTasks, updateDownloadQueue } from './downloadQueue';
+import type { DownloadProgressEvent, DownloadTask, ServerDownloadTask } from './downloadQueue';
 import { useUpdateStatus } from './useUpdateStatus';
 import {
   GetPendingHandoff,
@@ -32,21 +43,29 @@ import {
   LaunchGame,
   KeychainStatus,
   CancelInstall,
+  GetDownloadTasks,
+  RetryDownload,
+  GetLaunchDiagnostics,
 } from '../wailsjs/go/main/App';
 import { EventsOn, EventsOff } from '../wailsjs/runtime/runtime';
 
 interface NavItem {
   id: string;
-  labelKey: 'nav.play' | 'nav.versions' | 'nav.profile' | 'nav.settings';
+  labelKey: 'nav.instances' | 'nav.play' | 'nav.versions' | 'nav.profile' | 'nav.settings';
   icon: AssetId;
 }
 
 const navItems: NavItem[] = [
+  { id: 'instances', labelKey: 'nav.instances', icon: 'icon-version' },
   { id: 'home', labelKey: 'nav.play', icon: 'icon-play' },
-  { id: 'versions', labelKey: 'nav.versions', icon: 'icon-version' },
+  { id: 'versions', labelKey: 'nav.versions', icon: 'icon-settings' },
   { id: 'profile', labelKey: 'nav.profile', icon: 'mode-avatar' },
   { id: 'settings', labelKey: 'nav.settings', icon: 'icon-settings' },
 ];
+
+// The catalog follows the browser language at startup: Chinese browsers get
+// zh-CN, everything else stays English (spec 0012 §4).
+initLocale();
 
 const VERSION_STORAGE_KEY = 'selected_version';
 
@@ -62,14 +81,28 @@ function readStoredVersion(): InstalledVersion | null {
 }
 
 export default function App() {
-  const [selectedView, setSelectedView] = useState<string>('home');
+  // The instance library is the landing view (spec 0012 §5.1); the Play page
+  // stays reachable from the nav rail.
+  const [selectedView, setSelectedView] = useState<string>('instances');
   const [selectedVersion, setSelectedVersion] = useState<InstalledVersion | null>(readStoredVersion);
+  // Row-scoped launch state: the row whose launch is in flight (double-click
+  // guard), the row remembered across a login detour, and the row to focus
+  // once that login succeeds (spec 0012 §5.1).
+  const [launchingRowKey, setLaunchingRowKey] = useState<string | null>(null);
+  const [pendingRow, setPendingRow] = useState<{ row: InstanceRow; accountKey: string } | null>(null);
+  const [focusRowKey, setFocusRowKey] = useState('');
+  const rowLaunchPending = useRef(false);
   const [currentAccount, setCurrentAccount] = useState<StoredAccount | null>(null);
   const [accountsReady, setAccountsReady] = useState(false);
   const autoAttempt = useRef('');
   const launchPending = useRef(false);
   const [showLogin, setShowLogin] = useState(false);
   const [downloadTasks, setDownloadTasks] = useState<DownloadTask[]>([]);
+  // Launch diagnostics (spec 0012 §8) live here, not in a view: the card must
+  // still show the same summary after the player switches sidebar pages, and the
+  // records are attributed by launch id so two attempts never cross-talk.
+  const [launchDiagnostics, setLaunchDiagnostics] = useState<LaunchDiagnostic[]>([]);
+  const [lastLaunchId, setLastLaunchId] = useState('');
 
   // Match handoff state (INTEROP-SPEC): pending payload, readable
   // degradation notice, join progress and failure text.
@@ -118,11 +151,47 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Launch diagnostics (spec 0012 §8): the session diary is re-read on mount so
+  // a reload keeps the last attempt, and every launcher:diagnostics event is
+  // folded in by launch_id. Two rapid launches therefore stay distinguishable
+  // even when their events interleave.
+  useEffect(() => {
+    GetLaunchDiagnostics()
+      .then(result => {
+        if (!result.success) return;
+        const records = parseLaunchDiagnostics(result.data);
+        if (records.length > 0) setLaunchDiagnostics(current => mergeLaunchDiagnostics(current, records));
+      })
+      .catch(() => {});
+    return EventsOn('launcher:diagnostics', (payload: unknown) => {
+      setLaunchDiagnostics(current => mergeLaunchDiagnostic(current, payload));
+    });
+  }, []);
+
   // Keep the queue listener in the app shell so it remains mounted while
   // page-level views are replaced during navigation.
-  useEffect(() => EventsOn('download:progress', (payload: DownloadProgressEvent) => {
-    setDownloadTasks(current => updateDownloadQueue(current, payload));
-  }), []);
+  //
+  // The events only carry what a running stage reports; the session list is the
+  // source for the per-file receipts and for tasks that started before this
+  // view mounted, so it is read on mount and after every terminal event.
+  const refreshDownloadTasks = useCallback(() => {
+    GetDownloadTasks()
+      .then(result => {
+        const rows = result.success && Array.isArray(result.data) ? result.data as ServerDownloadTask[] : [];
+        setDownloadTasks(current => mergeServerTasks(current, rows));
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshDownloadTasks();
+    return EventsOn('download:progress', (payload: DownloadProgressEvent) => {
+      setDownloadTasks(current => updateDownloadQueue(current, payload));
+      if (payload.stage === 'completed' || payload.stage === 'failed' || payload.stage === 'cancelled') {
+        refreshDownloadTasks();
+      }
+    });
+  }, [refreshDownloadTasks]);
 
   // Re-hydrate a pending handoff (survives reload) and follow backend
   // lifecycle events (INTEROP-SPEC §6/§7).
@@ -240,7 +309,7 @@ export default function App() {
         setShowLogin(false);
         setSelectedView('home');
       } else {
-        setJoinError(t('handoff.launchFailed', { error: result.error || 'unknown error' }));
+        setJoinError(t('handoff.launchFailed', { error: translateError(result.error, 'common.unknownError') }));
       }
     } catch {
       setJoinError(t('handoff.launchFailed', { error: 'unexpected failure' }));
@@ -286,7 +355,9 @@ export default function App() {
     }
     setCurrentAccount(savedAccount);
     setShowLogin(false);
-    setSelectedView('home');
+    // A row clicked before the login detour stays in the library; the restore
+    // effect below focuses it instead of jumping to the Play page.
+    if (!pendingRow) setSelectedView('home');
     // Auto-resume a pending match handoff after login (INTEROP-SPEC §6).
     if (handoff?.version === 1) {
       void joinHandoff(savedAccount);
@@ -307,11 +378,56 @@ export default function App() {
     }
   };
 
+  // Launch exactly the row that was clicked, through the shared Play-page
+  // launch path (spec 0012 §5.1). Without a usable session the row is
+  // remembered and the existing login view opens; nothing launches until the
+  // player clicks the row again after signing in.
+  const handleLaunchRow = useCallback(async (row: InstanceRow): Promise<boolean> => {
+    if (rowLaunchPending.current) return false;
+    const gap = sessionGap(currentAccount);
+    if (gap || !currentAccount) {
+      // Remember which account owned the click so a later account switch
+      // discards the waiting row instead of launching it.
+      setPendingRow({ row, accountKey: currentAccount?.id ?? '' });
+      setShowLogin(true);
+      return false;
+    }
+    rowLaunchPending.current = true;
+    setLaunchingRowKey(row.key);
+    try {
+      const outcome = await launchInstance(row, currentAccount, await loadLaunchContext());
+      // Remember which attempt this click produced, so the card reports on it.
+      // A request that failed before a process existed has no id; the newest
+      // record of the session is then the right thing to show.
+      setLastLaunchId(outcome.status === 'launched' ? outcome.launchId : '');
+      return outcome.status === 'launched';
+    } finally {
+      rowLaunchPending.current = false;
+      setLaunchingRowKey(null);
+    }
+  }, [currentAccount]);
+
+  // A restored login only hands control back to the row the player clicked:
+  // focus it, never launch it (spec 0012 §5.1).
+  useEffect(() => {
+    // A handoff keeps its own authorization flow; never steer the view away
+    // from it while a payload is pending.
+    if (showLogin || !pendingRow || handoff) return;
+    // A row remembered for another account is stale once that account is gone.
+    const stillOwned = pendingRow.accountKey === '' || pendingRow.accountKey === currentAccount?.id;
+    setSelectedView('instances');
+    if (stillOwned) setFocusRowKey(pendingRow.row.key);
+    setPendingRow(null);
+  }, [showLogin, pendingRow, currentAccount, handoff]);
+
   const handleSignOut = async () => {
     await clearStoredAccounts(currentAccount ? [currentAccount.id] : []);
     setCurrentAccount(null);
     setTokenStorageWarning('');
     setShowLogin(false);
+    // A pending row belongs to the account that just went away.
+    setPendingRow(null);
+    setFocusRowKey('');
     setSelectedView('profile');
   };
 
@@ -329,6 +445,20 @@ export default function App() {
     }
 
     switch (selectedView) {
+      case 'instances':
+        return (
+          <InstanceLibrary
+            selectedVersion={selectedVersion}
+            onLaunchRow={handleLaunchRow}
+            onSelectVersion={handleVersionSelect}
+            launchingKey={launchingRowKey}
+            focusKey={focusRowKey}
+            onFocusHandled={() => setFocusRowKey('')}
+            onCreateInstance={() => setSelectedView('versions')}
+            onAddGameFolder={handleOpenSettings}
+            diagnostic={pickLaunchDiagnostic(launchDiagnostics, lastLaunchId) ?? latestLaunchDiagnostic(launchDiagnostics)}
+          />
+        );
       case 'home':
         return (
           <HomeView
@@ -411,6 +541,8 @@ export default function App() {
                   onClick={() => {
                     setSelectedView(item.id);
                     setShowLogin(false);
+                    // Leaving the login detour abandons the pending row.
+                    setPendingRow(null);
                   }}
                   className={`flex h-10 w-full items-center gap-3 rounded-md px-3.5 text-base font-medium transition-colors duration-150 ease-standard ${
                     active ? 'bg-white/7 text-ink' : 'text-ink-muted hover:bg-white/4 hover:text-ink'
@@ -425,8 +557,14 @@ export default function App() {
 
           <DownloadQueue
             tasks={downloadTasks}
-            onCancel={versionId => { void CancelInstall(versionId).catch(() => {}); }}
-            onDismiss={versionId => setDownloadTasks(current => current.filter(task => task.versionId !== versionId))}
+            onCancel={taskId => { void CancelInstall(taskId).catch(() => {}); }}
+            onRetry={taskId => {
+              // A refused retry (still running, or no safe request on record) is
+              // reported by the list itself: refresh so the row shows the truth
+              // instead of an optimistic restart.
+              void RetryDownload(taskId).then(refreshDownloadTasks).catch(() => {});
+            }}
+            onDismiss={taskId => setDownloadTasks(current => current.filter(task => (task.taskId || task.versionId) !== taskId))}
           />
 
           <div className="mt-auto p-4">
@@ -436,6 +574,7 @@ export default function App() {
                 onClick={() => {
                   setSelectedView('profile');
                   setShowLogin(false);
+                  setPendingRow(null);
                 }}
                 className="flex w-full items-center gap-3 rounded-md border border-edge bg-raised p-3 text-left transition-colors duration-150 hover:border-edge-strong"
               >

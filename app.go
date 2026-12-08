@@ -41,6 +41,14 @@ type App struct {
 	installMu      sync.Mutex
 	installCancels map[string]*installCancel
 
+	// In-session download centre (spec 0012 §7 E1.1): one record per network
+	// task started since launch, keyed by task id, with taskOrder preserving
+	// the order they were started. Nothing here is persisted; a restart clears
+	// the list because the transfers died with the process.
+	taskMu    sync.Mutex
+	tasks     map[string]*downloadTask
+	taskOrder []string
+
 	updateMu            sync.Mutex
 	updateStatus        UpdateStatus
 	updateCandidate     *updater.Update
@@ -88,6 +96,13 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+
+	// Slice F (spec 0012 §8): forward every launch diagnostic to the frontend.
+	// The records are sanitized and keyed by launch id, so an exit that arrives
+	// out of order still identifies its own process.
+	a.launcherService.SetDiagnosticsSink(func(d services.LaunchDiagnostics) {
+		a.emit("launcher:diagnostics", d)
+	})
 
 	// Initialize database. Data lives next to the executable (ADR-0010);
 	// adopt any pre-portability ~/.hrpml data before opening the new path.

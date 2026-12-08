@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	_ = database.Close()
+	cleanupFakeJava()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -499,6 +500,8 @@ const testAssetHash = "abababababababababababababababab"
 func installFixtures(t *testing.T, jarStatus int) (*httptest.Server, *recordingMux) {
 	t.Helper()
 
+	nativesZip := nativeZipFixture(t)
+
 	versionJSON := fmt.Sprintf(`{
 		"id": %q,
 		"mainClass": "net.minecraft.client.main.Main",
@@ -517,13 +520,13 @@ func installFixtures(t *testing.T, jarStatus int) (*httptest.Server, *recordingM
 				"downloads": {
 					"artifact": {"path": "com/example/natives/1.0/natives-1.0.jar", "url": "https://libraries.minecraft.net/com/example/natives/1.0/natives-1.0.jar", "sha1": "n1", "size": 3},
 					"classifiers": {
-						"natives-linux": {"path": "com/example/natives/1.0/natives-1.0-linux.jar", "url": "https://libraries.minecraft.net/com/example/natives/1.0/natives-1.0-linux.jar", "sha1": "n2", "size": 100}
+						"natives-linux": {"path": "com/example/natives/1.0/natives-1.0-linux.jar", "url": "https://libraries.minecraft.net/com/example/natives/1.0/natives-1.0-linux.jar", "sha1": "n2", "size": %d}
 					}
 				}
 			}
 		],
 		"type": "release"
-	}`, testVersionID)
+	}`, testVersionID, len(nativesZip))
 
 	manifest := fmt.Sprintf(`{
 		"latest": {"release": %q},
@@ -550,7 +553,7 @@ func installFixtures(t *testing.T, jarStatus int) (*httptest.Server, *recordingM
 		io.WriteString(w, "nat")
 	})
 	rec.Handle("/maven/com/example/natives/1.0/natives-1.0-linux.jar", func(w http.ResponseWriter, r *http.Request) {
-		w.Write(nativeZipFixture(t))
+		w.Write(nativesZip)
 	})
 	rec.Handle("/v1/assets/5.json", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"objects": {"minecraft/sounds/one.ogg": {"hash": %q, "size": 5}}}`, testAssetHash)
@@ -912,9 +915,10 @@ func TestDownloadNativesExtractsOnlyNativeFiles(t *testing.T) {
 		t.Skipf("fixture provides natives-linux only; GOOS=%s", runtime.GOOS)
 	}
 
+	nativesZip := nativeZipFixture(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/maven/natives-linux.jar" {
-			w.Write(nativeZipFixture(t))
+			w.Write(nativesZip)
 			return
 		}
 		http.NotFound(w, r)
@@ -927,7 +931,7 @@ func TestDownloadNativesExtractsOnlyNativeFiles(t *testing.T) {
 		Name: "com.example:natives:1.0",
 		Downloads: BMCLLibraryDownloads{
 			Classifiers: map[string]BMCLArtifact{
-				"natives-linux": {Path: "natives-linux.jar", URL: "https://libraries.minecraft.net/natives-linux.jar", Size: 100},
+				"natives-linux": {Path: "natives-linux.jar", URL: "https://libraries.minecraft.net/natives-linux.jar", Size: int64(len(nativesZip))},
 			},
 		},
 	}}
@@ -935,6 +939,9 @@ func TestDownloadNativesExtractsOnlyNativeFiles(t *testing.T) {
 	var progressNames []string
 	result := svc.DownloadNatives(context.Background(), libs, nativesDir, func(name string, downloaded, total int64) {
 		progressNames = append(progressNames, name)
+		if downloaded != total {
+			t.Errorf("natives progress for %s = %d/%d, want the archive to finish at 100%%", name, downloaded, total)
+		}
 	})
 	if !result.Success {
 		t.Fatalf("DownloadNatives failed: %s", result.Error)
@@ -991,21 +998,18 @@ func TestShouldDownloadLibraryRules(t *testing.T) {
 	}
 }
 
-// DownloadNatives has continue-semantics: libraries without a matching
-// classifier, failed downloads or corrupt zips are skipped without failing
-// the whole stage.
+// Libraries without a classifier for the running OS are not applicable at all:
+// DownloadNatives must not even request them and must not fail the stage.
+// Transfer and extraction failures are the opposite case and are aggregated
+// into a real error (see TestDownloadNativesPropagatesTransferAndExtractionErrors).
 func TestDownloadNativesSkipsUnusableEntries(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("classifier selection is OS specific; GOOS=%s", runtime.GOOS)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/maven/corrupt.jar":
-			io.WriteString(w, "this is not a zip")
-		default:
-			http.NotFound(w, r)
-		}
+		t.Errorf("inapplicable classifier must not be requested: %s", r.URL.Path)
+		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -1014,12 +1018,9 @@ func TestDownloadNativesSkipsUnusableEntries(t *testing.T) {
 		{Name: "wrong-classifier", Downloads: BMCLLibraryDownloads{
 			Classifiers: map[string]BMCLArtifact{"natives-windows": {URL: srv.URL + "/maven/win.jar", Size: 1}},
 		}},
-		{Name: "corrupt-zip", Downloads: BMCLLibraryDownloads{
-			Classifiers: map[string]BMCLArtifact{"natives-linux": {URL: srv.URL + "/maven/corrupt.jar", Size: 17}},
-		}},
-		{Name: "missing-zip", Downloads: BMCLLibraryDownloads{
-			Classifiers: map[string]BMCLArtifact{"natives-linux": {URL: srv.URL + "/maven/missing.jar", Size: 1}},
-		}},
+		{Name: "excluded-by-rules", Downloads: BMCLLibraryDownloads{
+			Classifiers: map[string]BMCLArtifact{nativesClassifier(): {URL: srv.URL + "/maven/macos.jar", Size: 1}},
+		}, Rules: []BMCLRule{{Action: "allow", OS: &BMCLOS{Name: "windows"}}}},
 	}
 
 	nativesDir := filepath.Join(t.TempDir(), "natives")
@@ -1028,7 +1029,7 @@ func TestDownloadNativesSkipsUnusableEntries(t *testing.T) {
 		progressCalls++
 	})
 	if !result.Success {
-		t.Fatalf("DownloadNatives must succeed despite unusable entries: %s", result.Error)
+		t.Fatalf("DownloadNatives must succeed despite inapplicable entries: %s", result.Error)
 	}
 	if progressCalls != 0 {
 		t.Errorf("progress calls = %d, want none for skipped entries", progressCalls)
@@ -1327,7 +1328,7 @@ func clearLauncherSettings(t *testing.T) {
 	for _, key := range []string{
 		"launcher.max_memory", "launcher.min_memory", "launcher.java_args",
 		"launcher.game_width", "launcher.game_height", "launcher.game_dir",
-		"launcher.authlib_jar", settingKeyGameDirs,
+		"launcher.authlib_jar", settingKeyGameDirs, settingKeyLastLaunch,
 	} {
 		_ = repo.Delete(key)
 	}
@@ -1547,8 +1548,9 @@ func TestBuildLaunchCommandOffline(t *testing.T) {
 	contains("-Dfoo=bar")
 	contains("-Djava.library.path=" + filepath.Join(gameDir, "versions", "1.99", "natives"))
 
-	// Classpath: version jar + plain library; natives classifier libs and
-	// windows-only libs are excluded on linux.
+	// Classpath: version jar + plain library; natives-classifier jars never join
+	// (they are loaded through -Djava.library.path) and an OS-gated library joins
+	// only while running on that OS.
 	cpIdx := -1
 	for i, a := range args {
 		if a == "-cp" {
@@ -1568,8 +1570,16 @@ func TestBuildLaunchCommandOffline(t *testing.T) {
 	if strings.Contains(cp, "nat-1.0.jar") {
 		t.Errorf("classpath must exclude natives-classifier library: %q", cp)
 	}
-	if strings.Contains(cp, "win-1.0.jar") {
-		t.Errorf("classpath must exclude windows-only library on linux: %q", cp)
+	// shouldDownloadLibrary gates the rules filter on runtime.GOOS, which is the
+	// correct behaviour: a Windows host must keep the windows-only library and drop
+	// a linux-only one. The fixture only ships a windows-gated entry, so assert the
+	// matching half for the host that is running.
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(cp, "win-1.0.jar") {
+			t.Errorf("classpath must include the windows-only library on windows: %q", cp)
+		}
+	} else if strings.Contains(cp, "win-1.0.jar") {
+		t.Errorf("classpath must exclude windows-only library on %s: %q", runtime.GOOS, cp)
 	}
 	if args[cpIdx+2] != "net.minecraft.client.main.Main" {
 		t.Errorf("main class = %q, want net.minecraft.client.main.Main", args[cpIdx+2])
@@ -1842,13 +1852,21 @@ func TestLaunchGameBundledAuthlibJar(t *testing.T) {
 	pointHRPAuthAt(t, "https://auth.example.com")
 
 	javaPath := filepath.Join(t.TempDir(), "java")
-	if err := os.WriteFile(javaPath, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	argvDump := filepath.Join(t.TempDir(), "argv.bin")
+	// The fake java records the argv it was really handed, so the injection
+	// contract is checked against the live command line and not against
+	// anything the launcher chose to echo back.
+	fakeJava := "#!/bin/sh\nprintf '%s\\0' \"$@\" > " + argvDump + "\nexit 0\n"
+	if err := os.WriteFile(javaPath, []byte(fakeJava), 0755); err != nil {
 		t.Fatalf("write fake java: %v", err)
 	}
 
 	svc := NewLauncherService()
 	version := &models.MinecraftVersion{VersionID: "1.99"}
 	account := &models.MinecraftAccount{Username: "Steve", UUID: "u", AccessToken: "at", ClientToken: "ct", AuthType: "hrpauth"}
+
+	feed := &diagFeed{}
+	svc.SetDiagnosticsSink(feed.add)
 
 	launchArgs := func(jarOverride string) string {
 		t.Helper()
@@ -1865,11 +1883,35 @@ func TestLaunchGameBundledAuthlibJar(t *testing.T) {
 		if !ok {
 			t.Fatalf("LaunchGame Data is %T, want map", res.Data)
 		}
-		args, ok := data["args"].([]string)
-		if !ok {
-			t.Fatalf("LaunchGame args is %T, want []string", data["args"])
+		// NO-LOG-CREDENTIALS (spec 0012 §8): the launch response must not carry
+		// the argv, because the access token lives in it.
+		if _, leaked := data["args"]; leaked {
+			t.Fatalf("LaunchGame data must not expose the launch argv: %#v", data["args"])
 		}
-		return strings.Join(args, "\x00")
+		launchID, _ := data["launch_id"].(string)
+		if launchID == "" {
+			t.Fatal("LaunchGame data is missing launch_id")
+		}
+		rec := feed.waitFor(t, launchID, LaunchStageExited)
+		if rec.Stage != LaunchStageExited || rec.ExitKind != ExitKindCode || rec.ExitCode == nil || *rec.ExitCode != 0 {
+			t.Errorf("diagnostics for %s = %+v, want exited with code 0", launchID, rec)
+		}
+		logPath, _ := data["log_path"].(string)
+		if logPath == "" {
+			t.Fatal("LaunchGame data is missing log_path")
+		}
+		logBytes, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read launch log: %v", err)
+		}
+		if strings.Contains(string(logBytes), "--accessToken") {
+			t.Error("launch log recorded the credential-bearing access token flag")
+		}
+		raw, err := os.ReadFile(argvDump)
+		if err != nil {
+			t.Fatalf("read argv dump: %v", err)
+		}
+		return string(raw)
 	}
 
 	// No explicit jar: the bundled agent is extracted and injected.
@@ -1969,21 +2011,6 @@ func TestResolveVersionType(t *testing.T) {
 func TestStripDashes(t *testing.T) {
 	if got := stripDashes("aa-bb-cc"); got != "aabbcc" {
 		t.Errorf("stripDashes = %q, want aabbcc", got)
-	}
-}
-
-func TestShellQuote(t *testing.T) {
-	if got := shellQuote("plain"); got != "plain" {
-		t.Errorf("shellQuote(plain) = %q", got)
-	}
-	if got := shellQuote(""); got != "''" {
-		t.Errorf("shellQuote(empty) = %q, want ''", got)
-	}
-	if got := shellQuote("has space"); !strings.Contains(got, "'") {
-		t.Errorf("shellQuote(has space) = %q, want quoted", got)
-	}
-	if got := shellQuote("it's"); got != `'it'\''s'` {
-		t.Errorf("shellQuote(it's) = %q, want 'it'\\''s'", got)
 	}
 }
 

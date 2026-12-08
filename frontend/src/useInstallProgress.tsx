@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { I18nKey } from './i18n';
 import { Asset } from '@ha/ui';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 
@@ -62,7 +63,8 @@ export function useInstallProgress() {
 // back to the generic game-file label instead of rendering a raw key.
 export function installStepKey(
   stage: string,
-): 'install.step.jar' | 'install.step.library' | 'install.step.native' | 'install.step.asset' | 'install.step.loader' {
+): 'install.step.jar' | 'install.step.library' | 'install.step.native' | 'install.step.asset'
+  | 'install.step.loader' | 'install.step.content' {
   switch (stage) {
     case 'library':
       return 'install.step.library';
@@ -72,9 +74,17 @@ export function installStepKey(
       return 'install.step.asset';
     case 'loader':
       return 'install.step.loader';
+    case 'copy':
+      return 'install.step.content';
     default:
       return 'install.step.jar';
   }
+}
+
+// A repair run reuses the install stage names and adds the pack refill stage, so
+// only that one needs a label of its own instead of falling back to "game jar".
+export function repairStepKey(stage: string): I18nKey {
+  return stage === 'pack-repair' ? 'packs.stage.repair' : installStepKey(stage);
 }
 
 // Graphical stage markers for install progress rows (text assists only):

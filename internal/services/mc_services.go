@@ -640,82 +640,39 @@ func (b *BMCLAPIService) GetVersionJAR(versionJSON *BMCLVersionJSON) *models.Api
 // DownloadFile downloads a file with progress callback. The request is bound
 // to ctx so a cancelled install aborts the transfer mid-stream
 // (PENDING-DECISIONS #10); a cancelled download reports ErrInstallCancelled.
+//
+// The bytes land in an exclusive staging file beside destPath and only reach the
+// final name through an atomic rename once the length is right and the context
+// is still live, so a cancelled or truncated transfer leaves whatever was there
+// before untouched instead of replacing it with a truncated file (§7 E2.2).
 func (b *BMCLAPIService) DownloadFile(ctx context.Context, url, destPath string, expectedSize int64, progressCallback func(downloaded, total int64)) *models.ApiResponse {
-	// Create directory if not exists
-	dir := filepath.Dir(destPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("HTTP %d", resp.StatusCode)}
-	}
-
-	totalSize := expectedSize
-	if totalSize == 0 {
-		totalSize = resp.ContentLength
-	}
-
-	file, err := os.Create(destPath)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-	// A failed download must not leave a truncated file behind: callers such
-	// as DownloadLibraries/DownloadAssets treat an existing file as already
-	// downloaded and would skip it forever.
-	failed := true
-	defer func() {
-		file.Close()
-		if failed {
-			os.Remove(destPath)
-		}
-	}()
-
-	downloaded := int64(0)
-	buf := make([]byte, 32*1024)
-	reader := bufio.NewReader(resp.Body)
-
-	for {
-		n, err := reader.Read(buf)
-		if n > 0 {
-			file.Write(buf[:n])
-			downloaded += int64(n)
-			if progressCallback != nil {
-				progressCallback(downloaded, totalSize)
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
-		}
-	}
-
-	failed = false
-	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
-		"path": destPath,
-		"size": downloaded,
-	}}
+	return b.downloadToFile(ctx, url, destPath, fileVerify{size: expectedSize}, progressCallback)
 }
 
-// DownloadLibraries downloads all required libraries
+// DownloadLibraries downloads all required libraries.
 // BMCLAPI: https://libraries.minecraft.net/ -> https://bmclapi2.bangbang93.com/maven
+//
+// A library is only treated as already installed when the file on disk is a
+// regular file of the recorded length, so a leftover from a crash can no longer
+// be skipped forever. Every failure is reported, not just the last one.
 func (b *BMCLAPIService) DownloadLibraries(ctx context.Context, libraries []BMCLLibrary, libsDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	return b.downloadLibraries(ctx, libraries, libsDir, false, progressCallback)
+}
+
+// DownloadLibrariesVerified is the explicit-completion variant of
+// DownloadLibraries: on top of the length check it compares the recorded SHA-1
+// for every library the manifest pins one, which is what lets a repair replace a
+// corrupted dependency instead of skipping it because the name exists.
+func (b *BMCLAPIService) DownloadLibrariesVerified(ctx context.Context, libraries []BMCLLibrary, libsDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	return b.downloadLibraries(ctx, libraries, libsDir, true, progressCallback)
+}
+
+func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCLLibrary, libsDir string, verifyHashes bool, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
 	// Progress is cumulative across the whole stage: total is the byte sum of
 	// every applicable library and downloaded grows as each one completes, so
 	// the bar advances 0->100 instead of reporting (size, size) == 100% for
-	// every single file. Already-present libraries are credited silently.
+	// every single file. Already-present libraries are reported too: a stage
+	// that ends on cache hits must still reach its byte total.
 	var total int64
 	for _, lib := range libraries {
 		if shouldDownloadLibrary(lib) && len(strings.Split(lib.Name, ":")) == 3 {
@@ -724,40 +681,64 @@ func (b *BMCLAPIService) DownloadLibraries(ctx context.Context, libraries []BMCL
 	}
 
 	var downloaded int64
-	var lastErr error
+	var failures []string
 	for _, lib := range libraries {
 		// A cancelled install stops the loop before the next file.
 		if ctx.Err() != nil {
 			return &models.ApiResponse{Success: false, Error: cancelled(ctx, ctx.Err()).Error()}
 		}
 		if !shouldDownloadLibrary(lib) {
-			continue
+			continue // the recipe says this artifact does not apply here
 		}
 
 		artifact := lib.Downloads.Artifact
-		url := b.rewriteGameURL(artifact.URL)
 
 		parts := strings.Split(lib.Name, ":")
 		if len(parts) != 3 {
-			continue
+			continue // not a maven coordinate, so there is no path to write to
 		}
 		group := strings.ReplaceAll(parts[0], ".", "/")
 		artifactPath := filepath.Join(libsDir, group, parts[1], parts[2], parts[1]+"-"+parts[2]+".jar")
 
-		if _, err := os.Stat(artifactPath); err == nil {
+		verify := fileVerify{size: artifact.Size, sha1: artifact.SHA1}
+		if artifactOnDisk(artifactPath, verify, verifyHashes) {
+			// A library that was never measured is credited but flagged: the
+			// download centre must not claim a file was verified when the
+			// recipe carried nothing to verify it with.
+			action := ArtifactCached
+			if !verify.hasLength() && !verify.hasHash() {
+				action = ArtifactUnverifiable
+			}
+			recordArtifact(ctx, ArtifactReceipt{Path: artifactPath, Name: lib.Name, Size: artifact.Size, Hash: artifact.SHA1, Action: action})
 			downloaded += artifact.Size
-			continue // Already exists
+			if progressCallback != nil {
+				progressCallback(lib.Name, downloaded, total)
+			}
+			continue // already satisfied on disk
+		}
+		// Anything still on disk at this point failed the check above, so the
+		// download that follows replaces bytes rather than filling a hole.
+		_, statErr := os.Stat(artifactPath)
+		replacing := statErr == nil
+
+		url := b.rewriteGameURL(artifact.URL)
+		if url == "" {
+			failures = append(failures, fmt.Sprintf("%s: the recipe has no download url", lib.Name))
+			continue
 		}
 
-		result := b.DownloadFile(ctx, url, artifactPath, artifact.Size, nil)
+		result := b.DownloadFileVerified(ctx, url, artifactPath, artifact, nil)
 		if !result.Success {
-			lastErr = fmt.Errorf("failed to download %s: %s", lib.Name, result.Error)
 			// A cancellation must not be swallowed by the continue-on-error
 			// library semantics: abort immediately.
 			if ctx.Err() != nil {
 				return &models.ApiResponse{Success: false, Error: cancelled(ctx, ctx.Err()).Error()}
 			}
-			continue // Try next library instead of failing completely
+			failures = append(failures, fmt.Sprintf("failed to download %s: %s", lib.Name, result.Error))
+			continue // try the remaining libraries instead of failing the stage
+		}
+		if replacing {
+			recordArtifact(ctx, ArtifactReceipt{Path: artifactPath, Name: lib.Name, Size: artifact.Size, Hash: artifact.SHA1, Action: ArtifactReplaced})
 		}
 
 		downloaded += artifact.Size
@@ -766,8 +747,8 @@ func (b *BMCLAPIService) DownloadLibraries(ctx context.Context, libraries []BMCL
 		}
 	}
 
-	if lastErr != nil {
-		return &models.ApiResponse{Success: false, Error: lastErr.Error()}
+	if len(failures) > 0 {
+		return &models.ApiResponse{Success: false, Error: aggregateFailures("library", failures)}
 	}
 	return &models.ApiResponse{Success: true}
 }
@@ -832,24 +813,9 @@ func (b *BMCLAPIService) GetFabricInstaller(ctx context.Context, mcVersion, load
 	}
 
 	destPath := filepath.Join(targetDir, "fabric-loader-"+loaderVersion+".jar")
-	file, err := os.Create(destPath)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+	if _, err := writeVerifiedStream(ctx, resp.Body, resp.ContentLength, destPath, fileVerify{}, nil); err != nil {
+		return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
 	}
-	failed := true
-	defer func() {
-		file.Close()
-		if failed {
-			os.Remove(destPath)
-		}
-	}()
-
-	_, err = io.Copy(file, resp.Body)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	failed = false
 	return &models.ApiResponse{Success: true, Data: map[string]string{"path": destPath}}
 }
 
@@ -895,24 +861,9 @@ func (b *BMCLAPIService) DownloadForgeInstaller(ctx context.Context, mcVersion, 
 	}
 
 	destPath := filepath.Join(targetDir, "forge-installer-"+forgeVersion+".jar")
-	file, err := os.Create(destPath)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+	if _, err := writeVerifiedStream(ctx, resp.Body, resp.ContentLength, destPath, fileVerify{}, nil); err != nil {
+		return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
 	}
-	failed := true
-	defer func() {
-		file.Close()
-		if failed {
-			os.Remove(destPath)
-		}
-	}()
-
-	_, err = io.Copy(file, resp.Body)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	failed = false
 	return &models.ApiResponse{Success: true, Data: map[string]string{"path": destPath}}
 }
 
@@ -1262,30 +1213,40 @@ func findForgeVersionDir(versionsRoot, mcVersion string) (id, dir string, found 
 	return "", "", false
 }
 
-// DownloadNatives downloads native libraries for the current platform
-func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLibrary, nativesDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
-	// Determine native classifier based on OS
-	classifier := ""
+// nativesClassifier is the maven classifier holding the native files for the
+// platform the launcher runs on; empty means this platform ships none.
+func nativesClassifier() string {
 	switch runtime.GOOS {
 	case "windows":
-		classifier = "natives-windows"
+		return "natives-windows"
 	case "darwin":
-		classifier = "natives-macos"
+		return "natives-macos"
 	case "linux":
-		classifier = "natives-linux"
+		return "natives-linux"
 	}
+	return ""
+}
+
+// DownloadNatives downloads native libraries for the current platform.
+//
+// Every transfer, extraction and cleanup error is reported: an archive the recipe
+// requires on this platform can no longer be skipped silently while the stage
+// still claims success (§7 E2.3).
+func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLibrary, nativesDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	classifier := nativesClassifier()
 
 	// Progress is cumulative across the natives applicable on this OS, so the
 	// bar advances 0->100 rather than reporting 100% for every single file.
 	var total int64
 	if classifier != "" {
 		for _, lib := range libraries {
-			if artifact, ok := lib.Downloads.Classifiers[classifier]; ok {
+			if artifact, ok := lib.Downloads.Classifiers[classifier]; ok && shouldDownloadLibrary(lib) {
 				total += artifact.Size
 			}
 		}
 	}
 	var downloaded int64
+	var failures []string
 
 	for _, lib := range libraries {
 		// A cancelled install stops the loop before the next native.
@@ -1293,52 +1254,45 @@ func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLi
 			return &models.ApiResponse{Success: false, Error: cancelled(ctx, ctx.Err()).Error()}
 		}
 		if len(lib.Downloads.Classifiers) == 0 || classifier == "" {
-			continue
+			continue // this library ships no native for this platform
+		}
+		if !shouldDownloadLibrary(lib) {
+			continue // the recipe excludes it by rules
 		}
 
 		artifact, ok := lib.Downloads.Classifiers[classifier]
 		if !ok {
-			continue
+			continue // no native for this platform in this archive
 		}
 
 		url := b.rewriteGameURL(artifact.URL)
+		if url == "" {
+			failures = append(failures, fmt.Sprintf("%s: the recipe has no native download url", lib.Name))
+			continue
+		}
 
-		// Extract the native jar
-		resp, err := b.getCtx(ctx, url)
+		// The archive is only an input: it is staged inside nativesDir (same
+		// volume as the published native files), verified against the recorded
+		// size and hash, and removed once extracted.
+		tmpPath, err := b.downloadToStaging(ctx, url, nativesDir, "native-*.jar", fileVerify{size: artifact.Size, sha1: artifact.SHA1})
 		if err != nil {
 			if ctx.Err() != nil {
 				return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
 			}
+			failures = append(failures, fmt.Sprintf("failed to download %s: %v", lib.Name, err))
 			continue
 		}
 
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			continue
-		}
-
-		// Create temp file
-		tmpFile, err := os.CreateTemp("", "native-*.jar")
-		if err != nil {
-			resp.Body.Close()
-			continue
-		}
-		tmpPath := tmpFile.Name()
-
-		_, err = io.Copy(tmpFile, resp.Body)
-		tmpFile.Close()
-		resp.Body.Close()
-
-		if err != nil {
+		if err := extractNatives(ctx, tmpPath, nativesDir); err != nil {
 			os.Remove(tmpPath)
+			if ctx.Err() != nil {
+				return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
+			}
+			failures = append(failures, fmt.Sprintf("failed to extract %s: %v", lib.Name, err))
 			continue
 		}
-
-		// Extract native files
-		err = b.extractNatives(tmpPath, nativesDir)
-		os.Remove(tmpPath)
-
-		if err != nil {
+		if err := os.Remove(tmpPath); err != nil {
+			failures = append(failures, fmt.Sprintf("failed to clean up the natives archive for %s: %v", lib.Name, err))
 			continue
 		}
 
@@ -1348,19 +1302,26 @@ func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLi
 		}
 	}
 
+	if len(failures) > 0 {
+		return &models.ApiResponse{Success: false, Error: aggregateFailures("native", failures)}
+	}
 	return &models.ApiResponse{Success: true}
 }
 
-// extractNatives extracts native libraries from a jar file
-func (b *BMCLAPIService) extractNatives(jarPath, destDir string) error {
+// extractNatives publishes the platform native files a natives jar carries.
+//
+// Each entry goes through the staging pipeline, so a native lands by atomic
+// rename and an error from the open, read, write, length or close of any entry
+// aborts the archive instead of being dropped on the floor.
+func extractNatives(ctx context.Context, jarPath, destDir string) error {
 	r, err := zip.OpenReader(jarPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("open natives archive: %w", err)
 	}
 	defer r.Close()
 
 	if err := os.MkdirAll(destDir, 0755); err != nil {
-		return err
+		return fmt.Errorf("create %s: %w", destDir, err)
 	}
 
 	for _, f := range r.File {
@@ -1379,18 +1340,17 @@ func (b *BMCLAPIService) extractNatives(jarPath, destDir string) error {
 
 		rc, err := f.Open()
 		if err != nil {
-			continue
+			return fmt.Errorf("open %s: %w", f.Name, err)
 		}
 
-		destFile, err := os.Create(destPath)
+		_, err = writeVerifiedStream(ctx, rc, int64(f.UncompressedSize64), destPath, fileVerify{size: int64(f.UncompressedSize64)}, nil)
+		closeErr := rc.Close()
 		if err != nil {
-			rc.Close()
-			continue
+			return fmt.Errorf("extract %s: %w", f.Name, err)
 		}
-
-		io.Copy(destFile, rc)
-		destFile.Close()
-		rc.Close()
+		if closeErr != nil {
+			return fmt.Errorf("close %s: %w", f.Name, closeErr)
+		}
 	}
 
 	return nil
@@ -1510,7 +1470,10 @@ func (b *BMCLAPIService) InstallVersion(ctx context.Context, versionID, gameDir 
 	if progress != nil {
 		jarProgress = func(downloaded, total int64) { progress("jar", versionID+".jar", downloaded, total) }
 	}
-	jarDownload := b.DownloadFile(ctx, jarURL, jarPath, jarSize, jarProgress)
+	// The manifest publishes the client jar under its content hash, so the
+	// recorded SHA-1 is authoritative and is enforced on top of the size.
+	jarSHA1, _ := jarData["sha1"].(string)
+	jarDownload := b.DownloadFileVerified(ctx, jarURL, jarPath, BMCLArtifact{URL: jarURL, SHA1: jarSHA1, Size: jarSize}, jarProgress)
 	if !jarDownload.Success {
 		return fail(jarDownload)
 	}
@@ -1575,6 +1538,14 @@ type LauncherService struct {
 	bedWarsGames map[string]*bedWarsProcess
 	authService  *AuthService
 	bmclService  *BMCLAPIService
+
+	// Launch diagnostics (spec 0012 §8): the in-session diary keyed by launch
+	// id, plus the sink that forwards each update to the frontend as a
+	// "launcher:diagnostics" event. Guarded by diagMu; never persisted.
+	diagMu      sync.Mutex
+	diagRecords map[string]LaunchDiagnostics
+	diagOrder   []string
+	diagSink    func(LaunchDiagnostics)
 }
 
 // NewLauncherService creates a new LauncherService
@@ -2060,14 +2031,53 @@ func stripDashes(s string) string {
 // "launcher:log" event so the UI can render live launch logs without any
 // HTTP polling.
 func (l *LauncherService) LaunchGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string)) *models.ApiResponse {
-	return l.launchGame(config, version, account, logCallback, BedWarsLaunch{})
+	return l.launchGame(LaunchTrace{}, config, version, account, logCallback, BedWarsLaunch{})
+}
+
+// LaunchGameTraced is LaunchGame for a launch attempt the binding already
+// opened a diagnostic record for (spec 0012 §8): the process, the request and
+// the instance are then correlated by trace.ID.
+func (l *LauncherService) LaunchGameTraced(trace LaunchTrace, config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string)) *models.ApiResponse {
+	return l.launchGame(trace, config, version, account, logCallback, BedWarsLaunch{})
 }
 
 func (l *LauncherService) LaunchBedWarsGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
-	return l.launchGame(config, version, account, logCallback, match)
+	return l.launchGame(LaunchTrace{}, config, version, account, logCallback, match)
 }
 
-func (l *LauncherService) launchGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
+// LaunchBedWarsGameTraced is LaunchBedWarsGame with a caller-supplied launch
+// trace. Managed BedWars process handling is unchanged.
+func (l *LauncherService) LaunchBedWarsGameTraced(trace LaunchTrace, config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
+	return l.launchGame(trace, config, version, account, logCallback, match)
+}
+
+func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
+	gameDir := config.GameDir
+	if gameDir == "" {
+		gameDir = l.ResolveGameDir()
+	}
+	if trace.ID == "" {
+		trace = l.StartLaunch(versionIDOf(version), loaderLabelOf(version), gameDir)
+	}
+	if account != nil {
+		// Values to scrub out of any reason string; never recorded themselves.
+		trace.Secrets = append(trace.Secrets, account.AccessToken, account.ClientToken)
+	}
+	if trace.VersionID == "" {
+		trace.VersionID = versionIDOf(version)
+	}
+	if label := loaderLabelOf(version); label != "" {
+		trace.Loader = label
+	}
+	trace.Loader = normalizeLoader(trace.Loader)
+	// fail is the single exit door for everything before the process exists:
+	// the diagnostic names the real stage and a readable reason, and never an
+	// exit code.
+	fail := func(stage string, err error) *models.ApiResponse {
+		l.FailLaunch(trace, stage, err.Error())
+		return &models.ApiResponse{Success: false, Error: err.Error()}
+	}
+
 	// HRPAuth sessions only authenticate in-game through authlib-injector;
 	// default to the agent bundled in the binary (ADR-0009) unless an
 	// explicit jar is configured. Extraction failure aborts the launch —
@@ -2075,37 +2085,34 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 	if account != nil && IsHRPAuthAccount(account.AuthType) && config.AuthlibJar == "" {
 		jarPath, err := EnsureAuthlibInjectorJar()
 		if err != nil {
-			return &models.ApiResponse{Success: false, Error: fmt.Sprintf("authlib-injector: %v", err)}
+			return fail(LaunchStagePreparing, fmt.Errorf("authlib-injector: %w", err))
 		}
 		config.AuthlibJar = jarPath
 	}
 
 	args, err := l.BuildLaunchCommand(config, version, account)
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	gameDir := config.GameDir
-	if gameDir == "" {
-		gameDir = l.ResolveGameDir()
+		return fail(LaunchStagePreparing, err)
 	}
 
 	logsDir := filepath.Join(gameDir, "logs")
 	if err := os.MkdirAll(logsDir, 0755); err != nil {
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("create logs dir: %v", err)}
+		return fail(LaunchStagePreparing, fmt.Errorf("create logs dir: %w", err))
 	}
 	logPath := filepath.Join(logsDir, fmt.Sprintf("launcher-%s.log", time.Now().Format("20060102-150405")))
 	logFile, err := os.Create(logPath)
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("create log file: %v", err)}
+		return fail(LaunchStagePreparing, fmt.Errorf("create log file: %w", err))
 	}
 
-	// Write the exact command we are about to run, for debugging.
-	fmt.Fprintf(logFile, "# Minecraft launch command\n# %s\n\n", time.Now().Format(time.RFC3339))
-	for _, a := range args {
-		fmt.Fprintf(logFile, "%s ", shellQuote(a))
-	}
-	fmt.Fprintln(logFile)
+	// The launch argv contains the session access token, so it is never written
+	// to disk (spec 0012 §8, NO-LOG-CREDENTIALS). The log carries the sanitized
+	// launch facts instead; the game itself still receives every argument.
+	fmt.Fprintf(logFile, "# Minecraft launch\n# %s\n", time.Now().Format(time.RFC3339))
+	fmt.Fprintf(logFile, "# launch_id: %s\n# version: %s\n# loader: %s\n# java: %s\n# game_dir: %s\n# memory: %d-%d MB\n# window: %dx%d\n",
+		trace.ID, trace.VersionID, trace.Loader, config.JavaPath, gameDir,
+		config.MinMemory, config.MaxMemory, config.GameWidth, config.GameHeight)
+	fmt.Fprintf(logFile, "# command: %d arguments (not recorded: they contain the session token)\n\n", len(args))
 
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = gameDir
@@ -2116,15 +2123,19 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 	//   - mc_services_windows.go (Windows)
 	configureDetachedProcess(cmd)
 
+	// failOpen is fail for the paths where the log file is already created.
+	failOpen := func(stage string, err error) *models.ApiResponse {
+		logFile.Close()
+		return fail(stage, err)
+	}
+
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		logFile.Close()
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("stdout pipe: %v", err)}
+		return failOpen(LaunchStagePreparing, fmt.Errorf("stdout pipe: %w", err))
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		logFile.Close()
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("stderr pipe: %v", err)}
+		return failOpen(LaunchStagePreparing, fmt.Errorf("stderr pipe: %w", err))
 	}
 
 	var tracked *bedWarsProcess
@@ -2135,12 +2146,10 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 		l.bedWarsMu.Lock()
 		defer l.bedWarsMu.Unlock()
 		if err := l.prepareBedWarsProcess(accountKey, match); err != nil {
-			logFile.Close()
-			return &models.ApiResponse{Success: false, Error: err.Error()}
+			return failOpen(LaunchStagePreparing, err)
 		}
 		if !match.Expires.After(time.Now()) {
-			logFile.Close()
-			return &models.ApiResponse{Success: false, Error: "the BedWars join request expired; use rejoin in again"}
+			return failOpen(LaunchStagePreparing, errors.New("the BedWars join request expired; use rejoin in again"))
 		}
 		tracked = &bedWarsProcess{
 			done: make(chan struct{}), targets: targets, port: config.JoinPort, groupID: match.GroupID,
@@ -2148,8 +2157,7 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 	}
 
 	if err := cmd.Start(); err != nil {
-		logFile.Close()
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("start game: %v", err)}
+		return failOpen(LaunchStageStartFailed, fmt.Errorf("start game: %w", err))
 	}
 	if tracked != nil {
 		tracked.process = cmd.Process
@@ -2183,7 +2191,10 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 			io.Copy(logFile, stderr)
 		}
 		<-stdoutDone
-		cmd.Wait()
+		// The single Wait for this process stays on this line (spec 0012 §8):
+		// its return value is the only exit status the diagnostic reads, and no
+		// second waiter or blocking collect is introduced.
+		waitErr := cmd.Wait()
 		if tracked != nil {
 			close(tracked.done)
 			l.bedWarsMu.Lock()
@@ -2192,15 +2203,17 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 			}
 			l.bedWarsMu.Unlock()
 		}
-		fmt.Fprintf(logFile, "\n# Process exited\n")
+		exit := classifyExit(waitErr)
+		fmt.Fprintf(logFile, "\n# Process exited (%s)\n", exit.text)
+		l.FinishLaunch(trace, waitErr)
 	}()
 
 	return &models.ApiResponse{
 		Success: true,
 		Data: map[string]interface{}{
-			"pid":      cmd.Process.Pid,
-			"args":     args,
-			"log_path": logPath,
+			"pid":       cmd.Process.Pid,
+			"log_path":  logPath,
+			"launch_id": trace.ID,
 		},
 	}
 }
@@ -2218,18 +2231,6 @@ func streamLines(w io.Writer, r io.Reader, source string, logCallback func(sourc
 		fmt.Fprintln(w, line)
 		logCallback(source, line)
 	}
-}
-
-// shellQuote quotes an argument for the log file so the recorded command can
-// be re-run safely. Single-quote and escape embedded single quotes.
-func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	if !strings.ContainsAny(s, " \t\n\"'\\$`&;|*?<>()[]{}#~!") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // ==================== Launcher Config Persistence ====================

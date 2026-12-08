@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -54,8 +55,17 @@ func TestJavaRuntimeInstallerDownloadsExtractsAndReportsProgress(t *testing.T) {
 	if data, err := os.ReadFile(wantJava); err != nil || string(data) != "#!/bin/sh\n" {
 		t.Fatalf("installed java contents = %q, error = %v", data, err)
 	}
-	if info, err := os.Stat(wantJava); err != nil || info.Mode().Perm()&0111 == 0 {
-		t.Fatalf("installed java mode = %v, error = %v", info, err)
+	if info, err := os.Stat(wantJava); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("installed java file = %v, error = %v", info, err)
+	}
+	// The executable permission bits are a POSIX concept: os.Chmod on Windows only
+	// toggles the read-only attribute, so the extracted java.exe legitimately has
+	// no +x to assert. Presence and contents (checked above) are what the platform
+	// can prove there.
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(wantJava); err != nil || info.Mode().Perm()&0111 == 0 {
+			t.Fatalf("installed java mode = %v, error = %v", info, err)
+		}
 	}
 	if len(stages) < 3 || stages[0] != "java-download" || stages[len(stages)-1] != "java-extract" {
 		t.Fatalf("progress stages = %v", stages)

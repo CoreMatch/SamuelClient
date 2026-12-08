@@ -59,13 +59,20 @@ func (a *App) InstallModpack(taskID, projectID, versionID, localPath, fingerprin
 	if !hasPrefix || err != nil || len(id) != 16 || len(selected) > 50000 {
 		return modpackResponse(nil, fmt.Errorf("invalid modpack install request"))
 	}
-	ctx, entry := a.beginInstall(taskID)
-	defer a.finishInstall(taskID, entry)
-	progress := func(stage, name string, downloaded, total int64) {
-		a.emit("download:progress", map[string]any{
-			"version_id": taskID, "stage": stage, "name": name, "downloaded": downloaded, "total": total,
-		})
+	ctx, entry, busy := a.beginInstall(taskID)
+	if busy {
+		return busyResponse(taskID)
 	}
+	defer a.finishInstall(taskID, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: taskID, Kind: taskKindModpack, VersionID: versionID,
+		Name:   "Modpack " + projectID,
+		Params: map[string]string{"project": projectID, "version": versionID, "local": localPath},
+		Retry: func() *models.ApiResponse {
+			return a.InstallModpack(taskID, projectID, versionID, localPath, fingerprint, selected)
+		},
+	})
+	progress := a.taskProgress(taskID)
 	log := func(source, line string) {
 		a.emit("launcher:log", map[string]any{"source": source, "line": line})
 	}
@@ -117,7 +124,11 @@ func (a *App) prepareModpackLaunch(gameDir, versionID, preferredJava string) (st
 	if err != nil {
 		return "", err
 	}
-	if filepath.Dir(gameDir) != parent || !strings.HasPrefix(filepath.Base(gameDir), "pack-") {
+	// Any launcher-managed root under the instances parent carrying a modpack
+	// marker is repair-eligible: imported packs use the "pack-" prefix, copied
+	// instances the "instance-" prefix (spec 0012 §6.2), and the marker plus the
+	// profile id below are what actually prove the root is managed.
+	if filepath.Dir(gameDir) != parent {
 		return preferredJava, nil
 	}
 	pack, ok := services.ReadModpackInstance(gameDir)
@@ -125,9 +136,20 @@ func (a *App) prepareModpackLaunch(gameDir, versionID, preferredJava string) (st
 		return preferredJava, nil
 	}
 
-	id := "modpack-repair-" + newClientToken()
-	ctx, entry := a.beginInstall(id)
+	// The key names the instance root, not the launch, so launching the same
+	// modpack twice concurrently reports busy on the second attempt instead of
+	// letting two repairs overwrite each other (spec 0012 §7 E1.1).
+	id := repairTaskKey(gameDir)
+	ctx, entry, busy := a.beginInstall(id)
+	if busy {
+		return "", ErrTaskBusy
+	}
 	defer a.finishInstall(id, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: id, Kind: taskKindModpackRepair, VersionID: versionID,
+		Name: pack.Name, GameDir: gameDir,
+		Params: map[string]string{"game_dir": gameDir, "version": versionID},
+	})
 	select {
 	case modpackLaunchGate <- struct{}{}:
 		defer func() { <-modpackLaunchGate }()
@@ -135,11 +157,10 @@ func (a *App) prepareModpackLaunch(gameDir, versionID, preferredJava string) (st
 		return "", ctx.Err()
 	}
 	var emitted atomic.Bool
+	report := a.taskProgress(id)
 	progress := func(stage, name string, downloaded, total int64) {
 		emitted.Store(true)
-		a.emit("download:progress", map[string]any{
-			"version_id": id, "stage": stage, "name": name, "downloaded": downloaded, "total": total,
-		})
+		report(stage, name, downloaded, total)
 	}
 	log := func(source, line string) {
 		a.emit("launcher:log", map[string]any{"source": source, "line": line})

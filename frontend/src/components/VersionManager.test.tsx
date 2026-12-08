@@ -26,6 +26,20 @@ vi.mock('../../wailsjs/go/main/App', () => ({
   InstallFabricLoader: vi.fn(),
   InstallForgeLoader: vi.fn(),
   RemoveLoaderProfile: vi.fn(),
+  // ModpackBrowser (the A5 modpacks tab) imports these; the reachability
+  // test only mounts the tab, never fires a request.
+  CancelInstall: vi.fn(),
+  GetModrinthModpackVersions: vi.fn(),
+  InstallModpack: vi.fn(),
+  PickModpack: vi.fn(),
+  PreviewModpack: vi.fn(),
+  SearchModrinthModpacks: vi.fn(),
+}));
+
+// ModpackBrowser subscribes to install progress through the Wails event bus.
+vi.mock('../../wailsjs/runtime/runtime', () => ({
+  EventsOn: vi.fn(() => vi.fn()),
+  EventsOff: vi.fn(),
 }));
 
 const mockGetInstalledVersions = vi.mocked(GetInstalledVersions);
@@ -266,5 +280,16 @@ describe('VersionManager', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save nickname' }));
     expect(screen.queryByText('Main world')).toBeNull();
     expect(screen.getByRole('button', { name: 'Select 1.20.4 (/games/main)' })).toBeTruthy();
+  });
+
+  // A5: the modpack import entry (spec 0012 §5.1) is the Modpacks tab, which
+  // mounts ModpackBrowser with its Modrinth search and local .mrpack picker.
+  it('reaches the modpack import browser from the Modpacks tab', async () => {
+    render(<VersionManager onSelectVersion={vi.fn()} />);
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Modpacks' }));
+
+    expect(await screen.findByRole('button', { name: 'Open local .mrpack' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Search' })).toBeTruthy();
   });
 });

@@ -45,3 +45,4 @@ Each entry is one page in ADR style:
 | [0009](0009-bundled-authlib-injector.md) | authlib-injector Agent Bundled in the Binary | accepted |
 | [0010](0010-portable-data-dir-and-token-fallback.md) | Portable Data Directory and Automatic Keychain-to-File Token Fallback | accepted |
 | [0011](0011-installed-page-loader-management.md) | Manage Game Loaders from Installed Versions | accepted |
+| [0012](0012-instance-library-ten-hour-plan.md) | Instance Library and Installation Experience, Ten-Hour Execution Spec | planned |

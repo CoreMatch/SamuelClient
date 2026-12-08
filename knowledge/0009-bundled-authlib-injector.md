@@ -61,23 +61,23 @@ Product decisions recorded with the owner (2026-11-15):
 
 ## Evidence
 
-- Bundling + extraction: `internal/services/authlib_jar.go:17`
+- Bundling + extraction: `internal/services/authlib_jar.go:17 fp=0fcbee8e`
   (`go:embed`), `:22` (`AuthlibInjectorVersion`), `:28`
   (`EnsureAuthlibInjectorJar`); data directory from
-  `internal/database/database.go:58` (`DefaultConfig`, portable data dir
+  `internal/database/database.go:58 fp=dd81ab77` (`DefaultConfig`, portable data dir
   per ADR-0010).
-- Launch defaulting: `internal/services/mc_services.go:2140-2150`
+- Launch defaulting: `internal/services/mc_services.go:2140-2150 fp=c6522ce8`
   (`LaunchGame`); injection site at
-  `internal/services/mc_services.go:1999-2003` (`BuildLaunchCommand`).
-- Binding override semantics: `bindings.go:670-672`
+  `internal/services/mc_services.go:1999-2003 fp=6f697a64` (`BuildLaunchCommand`).
+- Binding override semantics: `bindings.go:670-672 fp=acc7aca0`
   (`LaunchGameRequest.AuthlibJar`).
-- Frontend dead-read removal: `frontend/src/components/HomeView.tsx:301`,
-  `frontend/src/App.tsx:197` (both now send `authlib_jar: ''`).
+- Frontend dead-read removal: `frontend/src/components/HomeView.tsx:301 fp=4990059f`,
+  `frontend/src/App.tsx:197 fp=599c9012` (both now send `authlib_jar: ''`).
 - Tests: `internal/services/authlib_jar_test.go` (extraction,
   idempotence, corrupt-copy replacement, manifest/version cross-check),
-  `internal/services/mc_services_test.go:1835`
+  `internal/services/mc_services_test.go:1835 fp=3a1581e5`
   (`TestLaunchGameBundledAuthlibJar`: default, override, non-HRPAuth),
-  `smoke_test.go:225` (end-to-end `-javaagent` assertion).
+  `smoke_test.go:225 fp=2930e62b` (end-to-end `-javaagent` assertion).
 - Artifact index `https://authlib-injector.yushi.moe/artifact/latest.json`
   (fetched 2026-11-15): version 1.2.8, build 56, download URL
   `/artifact/56/authlib-injector-1.2.8.jar`, SHA-256 as above; the

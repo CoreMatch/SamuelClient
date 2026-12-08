@@ -3,10 +3,35 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"HRPMLW/internal/database"
 )
+
+// samePath reports whether two spellings address the same location. The Windows
+// CI runner hands out its temp tree in 8.3 short form (C:\Users\RUNNER~1\...)
+// while the long form (C:\Users\runneradmin\...) is what home resolution and
+// tilde expansion produce, so exact string equality is not a valid test of "the
+// expansion landed in the home directory". Resolve reparse points, clean, and
+// fold case (Windows paths are case-insensitive). On Linux both operands are the
+// same already-clean string, so this behaves exactly like ==.
+func samePath(got, want string) bool {
+	if got == want {
+		return true
+	}
+	norm := func(p string) string {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			p = resolved
+		}
+		return filepath.Clean(p)
+	}
+	if norm(got) == norm(want) {
+		return true
+	}
+	return runtime.GOOS == "windows" && strings.EqualFold(norm(got), norm(want))
+}
 
 // swapDataDir points the launcher data directory at dir for one test.
 func swapDataDir(t *testing.T, dir string) {
@@ -128,6 +153,9 @@ func TestSetGameDirValidationAndClear(t *testing.T) {
 	t.Cleanup(func() { clearLauncherSettings(t) })
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// normalizeGameDir expands ~ through os.UserHomeDir, which consults
+	// USERPROFILE on Windows and ignores HOME. Inert on Unix.
+	t.Setenv("USERPROFILE", home)
 	swapDataDir(t, home)
 	svc := NewLauncherService()
 
@@ -139,7 +167,7 @@ func TestSetGameDirValidationAndClear(t *testing.T) {
 		t.Fatalf("SetGameDir(~/games/mc) failed: %s", res.Error)
 	}
 	want := filepath.Join(home, "games", "mc")
-	if status := svc.GameDirStatus(); status.Path != want || status.Source != "custom" {
+	if status := svc.GameDirStatus(); !samePath(status.Path, want) || status.Source != "custom" {
 		t.Errorf("tilde expansion = %+v, want path %q source custom", status, want)
 	}
 
