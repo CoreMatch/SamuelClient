@@ -119,6 +119,8 @@ func fakeBMCLAPI(t *testing.T) *httptest.Server {
 // the argv it was handed, prints one stdout and one stderr line, then exits.
 // The argv dump is how the smoke test proves the game really receives its
 // credentials while nothing sensitive reaches the launch log (spec 0012 §8).
+// The same credential gate runs natively on Windows through the compiled
+// fixture in internal/services/testdata/fakejava.
 func fakeJava(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
