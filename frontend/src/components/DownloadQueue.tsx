@@ -2,7 +2,7 @@ import { Download, RotateCcw, X } from 'lucide-react';
 import { Badge } from '../ui/badge';
 import { Button, IconButton } from '../ui/button';
 import { Progress } from '../ui/progress';
-import { t } from '../i18n';
+import { t, translateError } from '../i18n';
 import { activeDownloadCount, cancelRequested, summarizeReceipts } from '../downloadQueue';
 import type { DownloadTask } from '../downloadQueue';
 import type { I18nKey } from '../i18n';
@@ -151,7 +151,7 @@ export default function DownloadQueue({ tasks, onCancel, onRetry, onDismiss }: D
                 {task.status === 'active'
                   ? (cancelRequested(task) ? t('queue.cancelling') : t(taskStageLabel(task.stage)))
                   : task.status === 'failed' && task.error
-                    ? task.error
+                    ? translateError(task.error)
                     : t(taskStatusLabel(task))}
                 {task.attempt > 1 && ` · ${t('queue.attempt', { attempt: task.attempt })}`}
               </p>

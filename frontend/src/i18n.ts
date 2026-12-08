@@ -13,6 +13,8 @@ const en = {
   'common.delete': 'Delete',
   'common.close': 'Close',
   'common.unknownError': 'Unknown error',
+  // A refusal from the task registry, never the Go sentence (see errorKeyFor).
+  'error.taskBusy': 'Another download is already running for this target. Wait for it or cancel it first.',
 
   // Navigation
   'nav.instances': 'Instances',
@@ -47,8 +49,33 @@ const en = {
   'instances.reasonMissingJar': 'The game jar is missing, so it cannot launch.',
   'instances.repairPack': 'Files are missing, but the pack recipe is known; launching repairs them.',
   'instances.repair': 'Repair',
-  'instances.repairDisabled': 'File repair arrives with a later slice.',
+  'instances.completeFiles': 'Complete files',
   'instances.actionFailed': 'Action failed',
+
+  // 补全文件 / complete files (spec 0012 §7): compare the root against its
+  // authoritative recipe, then refill only what is provably wrong.
+  'repair.title': 'Complete files: {name}',
+  'repair.planning': 'Checking this instance against its recipe…',
+  'repair.planFailed': 'The file list could not be read: {error}',
+  'repair.hint': 'Entries are compared by recorded path, length and hash. Only launcher-managed files proven wrong are replaced.',
+  'repair.checked': '{checked} entries compared',
+  'repair.stateOk': 'Intact',
+  'repair.stateMissing': 'Missing',
+  'repair.stateSizeMismatch': 'Wrong length',
+  'repair.stateHashMismatch': 'Wrong hash',
+  'repair.stateUnverifiable': 'No recorded hash',
+  'repair.statePreserved': 'Left untouched',
+  'repair.willFix': '{actions} file(s) need fixing.',
+  'repair.noop': 'Nothing to repair: every compared entry already matches its recorded evidence.',
+  'repair.unrestorable': '{count} missing file(s) have no source in the recipe and cannot be refilled.',
+  'repair.note': 'Note',
+  'repair.start': 'Start repair',
+  'repair.repairing': 'Repairing…',
+  'repair.cancelled': 'Repair cancelled.',
+  'repair.failed': 'Repair failed: {error}',
+  'repair.summary': 'Refilled {downloaded} · replaced {replaced} · restored {restored} from the pack archive',
+  'repair.done': 'Repair finished.',
+  'repair.partial': 'These files could not be fixed and stay broken:',
 
   // Copy instance (spec 0012 §6.2)
   'instances.copy': 'Copy instance',
@@ -485,6 +512,7 @@ const zh: Record<I18nKey, string> = {
   'common.delete': '删除',
   'common.close': '关闭',
   'common.unknownError': '未知错误',
+  'error.taskBusy': '该目标已有下载任务在进行中，请等它结束或先取消。',
 
   // Navigation
   'nav.instances': '实例库',
@@ -519,8 +547,32 @@ const zh: Record<I18nKey, string> = {
   'instances.reasonMissingJar': '缺少游戏 jar，无法启动。',
   'instances.repairPack': '文件缺失，但整合包配方已知；启动时会自动修复。',
   'instances.repair': '修复',
-  'instances.repairDisabled': '文件修复将在后续切片提供。',
+  'instances.completeFiles': '补全文件',
   'instances.actionFailed': '操作失败',
+
+  // 补全文件（规格 0012 §7）：按权威配方核对实例根，再只补确实损坏的部分。
+  'repair.title': '补全文件：{name}',
+  'repair.planning': '正在按配方核对这个实例的文件……',
+  'repair.planFailed': '无法读取文件清单：{error}',
+  'repair.hint': '按记录的路径、大小与哈希逐条比对；只替换已被证明损坏的受管运行文件。',
+  'repair.checked': '已比对 {checked} 项',
+  'repair.stateOk': '完好',
+  'repair.stateMissing': '缺失',
+  'repair.stateSizeMismatch': '大小不符',
+  'repair.stateHashMismatch': '哈希不符',
+  'repair.stateUnverifiable': '无记录哈希',
+  'repair.statePreserved': '保持不动',
+  'repair.willFix': '{actions} 个文件需要修复。',
+  'repair.noop': '无需修复：已比对的每一项都与记录依据一致。',
+  'repair.unrestorable': '{count} 个缺失文件在配方里没有来源，无法补回。',
+  'repair.note': '说明',
+  'repair.start': '开始修复',
+  'repair.repairing': '修复中……',
+  'repair.cancelled': '已取消修复。',
+  'repair.failed': '修复失败：{error}',
+  'repair.summary': '补回 {downloaded} 个 · 替换 {replaced} 个 · 从归档还原 {restored} 个',
+  'repair.done': '修复完成。',
+  'repair.partial': '以下文件仍未能修好：',
 
   'instances.copy': '复制实例',
   'copy.title': '复制 {name}',
@@ -983,4 +1035,30 @@ export function t(key: I18nKey, vars?: Record<string, string | number>): string 
     (acc, [name, value]) => acc.split(`{${name}}`).join(String(value)),
     template,
   );
+}
+
+// Backend failure sentences the launcher recognises. Go returns one fixed English
+// string per error value, but the player must read the active locale instead of
+// the raw sentence, so every error that has a catalog entry is mapped here.
+// Unrecognised text is still shown verbatim: a real network error is more useful
+// untranslated than lost.
+const ERROR_KEYS: ReadonlyArray<readonly [string, I18nKey]> = [
+  ['a download for this target is already running', 'error.taskBusy'],
+];
+
+// errorKeyFor matches on a prefix so a sentence decorated with context
+// (": /games/root-a") still resolves to its catalog key.
+export function errorKeyFor(message?: string): I18nKey | '' {
+  const text = (message ?? '').trim().toLowerCase();
+  if (!text) return '';
+  for (const [needle, key] of ERROR_KEYS) if (text.startsWith(needle)) return key;
+  return '';
+}
+
+// translateError is the display path for a backend error string; an empty
+// message falls back to the given key so no row ever renders blank.
+export function translateError(message?: string, fallbackKey?: I18nKey): string {
+  const key = errorKeyFor(message);
+  if (key) return t(key);
+  return (message ?? '') || (fallbackKey ? t(fallbackKey) : '');
 }

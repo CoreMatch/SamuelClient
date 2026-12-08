@@ -15,7 +15,7 @@ import {
   clearStoredAccounts,
 } from './accountStorage';
 import { isPlayableVersion, type DiskVersion, type InstalledVersion, type HandoffPayload } from './types';
-import { t, initLocale } from './i18n';
+import { t, initLocale, translateError } from './i18n';
 import type { I18nKey } from './i18n';
 import { launchInstance, loadLaunchContext, sessionGap } from './launch';
 import type { InstanceRow } from './instanceLibrary';
@@ -278,7 +278,7 @@ export default function App() {
         setShowLogin(false);
         setSelectedView('home');
       } else {
-        setJoinError(t('handoff.launchFailed', { error: result.error || 'unknown error' }));
+        setJoinError(t('handoff.launchFailed', { error: translateError(result.error, 'common.unknownError') }));
       }
     } catch {
       setJoinError(t('handoff.launchFailed', { error: 'unexpected failure' }));
