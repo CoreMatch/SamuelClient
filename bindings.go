@@ -358,7 +358,10 @@ type InstalledVersion struct {
 	GameDir      string `json:"game_dir"`
 	InheritsFrom string `json:"inherits_from,omitempty"`
 	ModpackName  string `json:"modpack_name,omitempty"`
-	Repairable   bool   `json:"repairable,omitempty"`
+	// Name is the display name recorded by an isolated instance root created or
+	// copied through the instance library; managed packs report ModpackName.
+	Name       string `json:"name,omitempty"`
+	Repairable bool   `json:"repairable,omitempty"`
 }
 
 // GetInstalledVersions scans each registered game directory. Versions with the
@@ -377,6 +380,12 @@ func (a *App) GetInstalledVersions() *models.ApiResponse {
 func scanInstalledVersions(gameDir string) []InstalledVersion {
 	versionsDir := filepath.Join(gameDir, "versions")
 	pack, isPack := services.ReadModpackInstance(gameDir)
+	instanceName := ""
+	if !isPack {
+		if meta, ok := services.ReadInstanceMeta(gameDir); ok {
+			instanceName = meta.Name
+		}
+	}
 
 	entries, err := os.ReadDir(versionsDir)
 	if err != nil && !pack.Managed {
@@ -427,12 +436,13 @@ func scanInstalledVersions(gameDir string) []InstalledVersion {
 		out = append(out, InstalledVersion{
 			ID: id, Type: vType, HasJSON: hasJSON, HasJAR: hasJAR,
 			GameDir: gameDir, InheritsFrom: inheritsFrom, ModpackName: pack.Name,
-			Repairable: isPack && pack.Managed,
+			Name: instanceName, Repairable: isPack && pack.Managed,
 		})
 	}
 	if len(out) == 0 && isPack && pack.Managed {
 		return []InstalledVersion{{
-			ID: pack.VersionID, Type: "release", GameDir: gameDir, ModpackName: pack.Name, Repairable: true,
+			ID: pack.VersionID, Type: "release", GameDir: gameDir, ModpackName: pack.Name,
+			Name: instanceName, Repairable: true,
 		}}
 	}
 

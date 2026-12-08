@@ -117,7 +117,11 @@ func (a *App) prepareModpackLaunch(gameDir, versionID, preferredJava string) (st
 	if err != nil {
 		return "", err
 	}
-	if filepath.Dir(gameDir) != parent || !strings.HasPrefix(filepath.Base(gameDir), "pack-") {
+	// Any launcher-managed root under the instances parent carrying a modpack
+	// marker is repair-eligible: imported packs use the "pack-" prefix, copied
+	// instances the "instance-" prefix (spec 0012 §6.2), and the marker plus the
+	// profile id below are what actually prove the root is managed.
+	if filepath.Dir(gameDir) != parent {
 		return preferredJava, nil
 	}
 	pack, ok := services.ReadModpackInstance(gameDir)
