@@ -1,5 +1,13 @@
 package services
 
+// Asset index support: fetching the index and downloading the content-addressed
+// objects it names.
+//
+// Object names are themselves SHA-1 hashes of the file contents. They are trusted
+// because they come from the version manifest, which is the authoritative recipe
+// the instance was built from — the launcher never invents a hash for an existing
+// file.
+
 import (
 	"context"
 	"encoding/hex"
@@ -73,6 +81,18 @@ func assetOnDisk(path string, size int64) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() == size
 }
 
+// assetObject is one entry of an asset index: the content hash (which is also the
+// storage path) and the declared length.
+type assetObject struct {
+	Hash string `json:"hash"`
+	Size int64  `json:"size"`
+}
+
+// objectPath resolves an index entry to its location under the assets root.
+func objectPath(assetsDir, hash string) string {
+	return filepath.Join(assetsDir, "objects", hash[:2], hash)
+}
+
 // downloadAssetObject fetches one content-addressed object. The bytes land in a
 // staging file inside the object directory and are published by rename only once
 // the length and the SHA-1 the index names them under both check out.
@@ -90,17 +110,13 @@ func (b *BMCLAPIService) downloadAssetObject(ctx context.Context, url, path, obj
 	})
 }
 
-// DownloadAssets fetches missing content-addressed objects in parallel.
-func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAssetIndex, assetsDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
-	type object struct {
-		Hash string `json:"hash"`
-		Size int64  `json:"size"`
-	}
-	var objects map[string]object
+// fetchAssetObjects downloads and validates the object map of an asset index.
+func (b *BMCLAPIService) fetchAssetObjects(ctx context.Context, assetIndex *BMCLAssetIndex) (map[string]assetObject, error) {
+	var objects map[string]assetObject
 	assetIndexURL := b.rewriteGameURL(assetIndex.URL)
 	if err := b.getAsset(ctx, assetIndexURL, func(body io.Reader) error {
 		var index struct {
-			Objects map[string]object `json:"objects"`
+			Objects map[string]assetObject `json:"objects"`
 		}
 		if err := json.NewDecoder(body).Decode(&index); err != nil {
 			return err
@@ -111,9 +127,34 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 		objects = index.Objects
 		return nil
 	}); err != nil {
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("failed to download asset index %s: %v", assetIndex.ID, cancelled(ctx, err))}
+		return nil, fmt.Errorf("failed to download asset index %s: %w", assetIndex.ID, cancelled(ctx, err))
 	}
+	return objects, nil
+}
 
+// DownloadAssets fetches missing content-addressed objects in parallel.
+func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAssetIndex, assetsDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	objects, err := b.fetchAssetObjects(ctx, assetIndex)
+	if err != nil {
+		return &models.ApiResponse{Success: false, Error: err.Error()}
+	}
+	return b.downloadAssetObjects(ctx, objects, assetsDir, false, progressCallback)
+}
+
+// DownloadAssetsVerified is the 补全文件 variant of DownloadAssets. Asset objects are
+// content-addressed — the stored name IS the SHA-1 the index declares — so a length
+// match alone is not evidence that an object is good: a same-length object holding
+// other bytes must be re-fetched instead of being counted as cached.
+func (b *BMCLAPIService) DownloadAssetsVerified(ctx context.Context, assetIndex *BMCLAssetIndex, assetsDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	objects, err := b.fetchAssetObjects(ctx, assetIndex)
+	if err != nil {
+		return &models.ApiResponse{Success: false, Error: err.Error()}
+	}
+	return b.downloadAssetObjects(ctx, objects, assetsDir, true, progressCallback)
+}
+
+func (b *BMCLAPIService) downloadAssetObjects(ctx context.Context, objects map[string]assetObject, assetsDir string,
+	verifyHashes bool, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
 	type job struct {
 		name, path, relativeURL, hash string
 		size                          int64
@@ -135,8 +176,11 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 		seen[obj.Hash] = struct{}{}
 		total += obj.Size
 		subDir := obj.Hash[:2]
-		path := filepath.Join(assetsDir, "objects", subDir, obj.Hash)
-		if assetOnDisk(path, obj.Size) {
+		path := objectPath(assetsDir, obj.Hash)
+		// The shared cache is keyed by the content hash, so an object that is
+		// already present and correct is never fetched again. Under repair the
+		// hash is verified, not just assumed.
+		if artifactOnDisk(path, fileVerify{size: obj.Size, sha1: obj.Hash}, verifyHashes) {
 			recordArtifact(ctx, ArtifactReceipt{Path: path, Name: name, Size: obj.Size, Hash: obj.Hash, Action: ArtifactCached})
 			downloaded += obj.Size
 			continue
