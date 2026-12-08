@@ -31,6 +31,33 @@ func repairTaskKey(gameDir string) string {
 	return "modpack-repair-" + hex.EncodeToString(sum[:8])
 }
 
+// repairTaskID names a user-requested 补全文件 run after the instance root it
+// repairs, so starting the same repair twice reports busy on the second attempt
+// and a retry keeps the row the download centre is already showing.
+func repairTaskID(gameDir string) string {
+	sum := sha256.Sum256([]byte(filepath.Clean(gameDir)))
+	return "repair-" + hex.EncodeToString(sum[:8])
+}
+
+// runningTaskForDir returns the id of a task that is still writing into gameDir,
+// whatever kind of work it is. A repair must not start next to a version download,
+// a copy or a launch-time pack repair that targets the same root.
+func (a *App) runningTaskForDir(gameDir string) string {
+	cleaned := filepath.Clean(gameDir)
+	a.taskMu.Lock()
+	defer a.taskMu.Unlock()
+	for _, id := range a.taskOrder {
+		task := a.tasks[id]
+		if task == nil || (task.Status != taskStatusRunning && task.Status != taskStatusCancelling) {
+			continue
+		}
+		if task.GameDir != "" && filepath.Clean(task.GameDir) == cleaned {
+			return task.ID
+		}
+	}
+	return ""
+}
+
 // Task kinds the download centre knows about. The kind selects the label and
 // the retry path; it is never used to decide what gets written to disk.
 const (

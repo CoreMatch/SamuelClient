@@ -6,8 +6,12 @@ package main
 // the service removes its staging folder.
 
 import (
+	"context"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"HRPMLW/internal/models"
 	"HRPMLW/internal/services"
@@ -95,4 +99,89 @@ func instanceResponse(data any, err error) *models.ApiResponse {
 		return &models.ApiResponse{Success: false, Error: message}
 	}
 	return &models.ApiResponse{Success: true, Data: data}
+}
+
+// repairPlanFor compares one instance root with every authority that speaks for it:
+// the version recipe on disk (plus its inherited parent) and, for a launcher-managed
+// pack, the repair inventory kept beside the archive. It writes nothing.
+func (a *App) repairPlanFor(ctx context.Context, gameDir, versionID string) (*services.RepairPlan, services.PackPlan, error) {
+	if !slices.Contains(a.launcherService.GameDirs(), gameDir) {
+		return nil, services.PackPlan{}, fmt.Errorf("instance is not a launcher-managed game folder")
+	}
+	plan, err := a.downloadService().PlanInstanceRepair(ctx, gameDir, versionID)
+	if err != nil {
+		return nil, services.PackPlan{}, err
+	}
+	pack, packErr := services.NewModrinthService().PlanManagedPackRepair(ctx, gameDir)
+	if packErr != nil {
+		// A pack whose inventory cannot be read is reported, not guessed at: the
+		// recipe half still stands, but the pack half contributes no verdict.
+		plan.Notes = append(plan.Notes, packErr.Error())
+	} else if pack.Managed {
+		plan.MergeManagedPack(pack)
+		plan.Notes = append(plan.Notes, pack.Notes...)
+	}
+	return plan, pack, nil
+}
+
+// GetInstanceRepairPlan is the read half of 补全文件: per-file verdicts for one
+// instance root, where counts.actions == 0 means there is nothing to repair.
+func (a *App) GetInstanceRepairPlan(gameDir, versionID string) *models.ApiResponse {
+	if gameDir == "" || versionID == "" {
+		return instanceResponse(nil, fmt.Errorf("game_dir and version_id are required"))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	plan, _, err := a.repairPlanFor(ctx, gameDir, versionID)
+	return instanceResponse(plan, err)
+}
+
+// RepairInstanceFiles is the write half of 补全文件. The plan runs through the same
+// staging pipeline an install uses — a temporary name, length and SHA-1 verified,
+// then moved into place by rename — so a failed or interrupted fetch leaves the
+// previous bytes untouched, and content the player may have edited is never
+// overwritten. The report is judged by re-comparing the disk afterwards.
+func (a *App) RepairInstanceFiles(taskID, gameDir, versionID string) *models.ApiResponse {
+	if gameDir == "" || versionID == "" {
+		return instanceResponse(nil, fmt.Errorf("game_dir and version_id are required"))
+	}
+	// The task is named after the root it repairs, so a second request for the same
+	// instance is refused instead of letting two runs write over each other.
+	taskID = repairTaskID(gameDir)
+	if running := a.runningTaskForDir(gameDir); running != "" {
+		return busyResponse(running)
+	}
+	ctx, entry, busy := a.beginInstall(taskID)
+	if busy {
+		return busyResponse(taskID)
+	}
+	defer a.finishInstall(taskID, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: taskID, Kind: taskKindRepair, VersionID: versionID,
+		Name: filepath.Base(gameDir), GameDir: gameDir,
+		Params: map[string]string{"game_dir": gameDir, "version": versionID},
+		Retry:  func() *models.ApiResponse { return a.RepairInstanceFiles(taskID, gameDir, versionID) },
+	})
+	progress, log := a.instanceProgress(taskID)
+	plan, pack, err := a.repairPlanFor(ctx, gameDir, versionID)
+	if err != nil {
+		return a.installResult(ctx, taskID, instanceResponse(nil, err))
+	}
+	report := a.downloadService().RepairPlannedInstanceFiles(ctx, gameDir, plan, progress)
+	if pack.Managed && pack.Actions > 0 {
+		restored, failures, packErr := services.NewModrinthService().RepairPackFiles(ctx, gameDir, pack,
+			a.downloadService(), a.modpackJavaResolver(""), progress, log)
+		if packErr != nil {
+			failures = append(failures, packErr.Error())
+		}
+		report.Summary.Restored = restored
+		report.Failures = append(report.Failures, failures...)
+		switch {
+		case len(failures) > 0:
+			report.Message = services.RepairMessagePartial
+		case restored > 0 && report.Message == services.RepairMessageNoop:
+			report.Message = services.RepairMessageRepaired
+		}
+	}
+	return a.installResult(ctx, taskID, instanceResponse(report, nil))
 }

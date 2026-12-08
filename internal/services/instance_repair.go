@@ -112,6 +112,13 @@ func (b *BMCLAPIService) RepairInstanceFiles(ctx context.Context, gameDir, versi
 	return b.repairPlan(ctx, gameDir, versionID, plan, progress), nil
 }
 
+// RepairPlannedInstanceFiles executes a plan the caller already assembled. The
+// binding layer uses it to merge the managed-pack items into the same list before
+// anything is written, so one run repairs both halves.
+func (b *BMCLAPIService) RepairPlannedInstanceFiles(ctx context.Context, gameDir string, plan *RepairPlan, progress PackProgress) *RepairReport {
+	return b.repairPlan(ctx, gameDir, plan.VersionID, plan, progress)
+}
+
 // repairPlan executes a plan. Planning and execution are split so the UI can show
 // what would be touched, and so the binding layer can merge the managed-pack items
 // into the very same list before anything is written.
