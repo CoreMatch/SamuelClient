@@ -175,6 +175,21 @@ func TestB1InstanceNameValidation(t *testing.T) {
 	}
 }
 
+// fsCaseSensitive reports whether dir's filesystem keeps names apart by letter
+// case. It writes one probe file and looks for it under a differently-cased
+// spelling: a hit means the filesystem folds case (Windows/NTFS, macOS/APFS by
+// default), so tests that need two entries differing only in case cannot build
+// their premise there.
+func fsCaseSensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "CaseProbe-aBc"), []byte("probe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(dir, "CaseProbe-aBc")) })
+	_, err := os.Lstat(filepath.Join(dir, "caseprobe-abc"))
+	return err != nil
+}
+
 // B1: an existing folder that only differs by case is taken on Windows, but not
 // on a case-sensitive filesystem.
 func TestB1InstanceNameTakenWindowsSemantics(t *testing.T) {
@@ -185,8 +200,20 @@ func TestB1InstanceNameTakenWindowsSemantics(t *testing.T) {
 	restore := onWindows
 	t.Cleanup(func() { onWindows = restore })
 
+	// The no-collision expectation (onWindows=false) and the EqualFold scan
+	// (onWindows=true) both need the two spellings to be distinguishable on disk.
+	// A case-insensitive host resolves "instance-abc-..." to the existing
+	// "Instance-AbC-..." directory, so that premise cannot be constructed there;
+	// it is a property of the runner, not a product defect. Windows semantics are
+	// covered by Linux CI driving the same seam against a fixture whose names differ
+	// only in case, so only the case-sensitive host skips these two checks while the
+	// checks that do not depend on the distinction still run everywhere.
+	caseSensitive := fsCaseSensitive(t, parent)
+
 	onWindows = func() bool { return false }
-	if instanceNameTaken(parent, nil)("instance-abc-1234567890") {
+	if !caseSensitive {
+		t.Log("case-insensitive filesystem: skipping the case-sensitive no-collision check")
+	} else if instanceNameTaken(parent, nil)("instance-abc-1234567890") {
 		t.Fatal("case-sensitive filesystem reported a collision")
 	}
 	if !instanceNameTaken(parent, nil)("Instance-AbC-1234567890") {
@@ -194,7 +221,9 @@ func TestB1InstanceNameTakenWindowsSemantics(t *testing.T) {
 	}
 
 	onWindows = func() bool { return true }
-	if !instanceNameTaken(parent, nil)("instance-abc-1234567890") {
+	if !caseSensitive {
+		t.Log("case-insensitive filesystem: skipping the EqualFold collision check")
+	} else if !instanceNameTaken(parent, nil)("instance-abc-1234567890") {
 		t.Fatal("Windows semantics missed the case-insensitive collision")
 	}
 	if instanceNameTaken(parent, nil)("instance-other") {

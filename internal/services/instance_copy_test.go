@@ -294,6 +294,28 @@ func TestB2CopyLinksObjectsAndDeepCopiesLibraries(t *testing.T) {
 	}
 }
 
+// caseVariantFilesCoexist reports whether dir really holds both names as separate
+// entries: each exact spelling must Lstat and the directory listing must contain
+// both. On a case-insensitive filesystem the second write lands on the first
+// entry, so the listing shows a single name.
+func caseVariantFilesCoexist(t *testing.T, dir, first, second string) bool {
+	t.Helper()
+	for _, name := range []string{first, second} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			return false
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, entry := range entries {
+		listed[entry.Name()] = true
+	}
+	return listed[first] && listed[second]
+}
+
 // B2 (Windows 语义模拟): case-only collisions abort the copy before publishing.
 func TestB2CopyRejectsWindowsCaseCollision(t *testing.T) {
 	dataDir := t.TempDir()
@@ -310,6 +332,18 @@ func TestB2CopyRejectsWindowsCaseCollision(t *testing.T) {
 		}
 	}
 
+	// The rejection needs a source that physically contains both spellings. A
+	// case-insensitive host cannot produce one: the second write merges into the
+	// first entry, so CopyInstance sees a single jar and correctly copies it. That
+	// is a property of the runner's filesystem, not a product defect; the guard
+	// exists because a Windows instance directory imported from a case-sensitive
+	// volume (network share, archive) can carry such a pair. The rejection path
+	// stays fully covered on Linux CI, which drives the same onWindows seam against
+	// a fixture whose names differ only in case. Skipping before CopyInstance runs
+	// also keeps assertNothingPublished meaningful where it does run.
+	if !caseVariantFilesCoexist(t, filepath.Join(source, "mods"), "Example-Mod.jar", "EXAMPLE-MOD.JAR") {
+		t.Skip("case-insensitive filesystem cannot hold two case-only variants of one name")
+	}
 	restore := onWindows
 	onWindows = func() bool { return true }
 	t.Cleanup(func() { onWindows = restore })
