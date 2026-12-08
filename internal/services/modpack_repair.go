@@ -258,7 +258,7 @@ func (s *ModrinthService) stagePackRepair(ctx context.Context, root *os.Root, st
 	} else if err != nil {
 		return err
 	} else {
-		archive, f = parsed, f
+		archive = parsed
 		defer f.Close()
 	}
 	if archive.preview.Fingerprint != receipt.Preview.Fingerprint {
