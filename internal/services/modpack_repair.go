@@ -29,6 +29,10 @@ type packReceipt struct {
 	JavaMajor int            `json:"java_major"`
 	GameFiles []string       `json:"game_files"`
 	PackFiles []string       `json:"pack_files"`
+	// Omitted lists instance-relative prefixes a *copied* pack deliberately did
+	// not bring over (an unchecked copy switch). Missing detection skips these,
+	// so a copy never regains content the user excluded.
+	Omitted []string `json:"omitted_prefixes,omitempty"`
 }
 
 func makePackReceipt(dir string, pack *modpackArchive, source ModpackSource, options []string, selected map[string]bool, major int) (packReceipt, error) {
@@ -170,11 +174,11 @@ func (s *ModrinthService) PrepareModpackLaunch(ctx context.Context, dir string, 
 		(p.Loader != "vanilla" && ((p.Loader != "forge" && p.Loader != "fabric") || !packLoaderVersion.MatchString(p.LoaderVersion))) {
 		return "", fmt.Errorf("invalid modpack repair inventory")
 	}
-	game, err := findMissingPackFiles(ctx, root, receipt.GameFiles, gamePackPath, false)
+	game, err := findMissingPackFiles(ctx, root, activePackPaths(receipt, receipt.GameFiles), gamePackPath, false)
 	if err != nil {
 		return "", err
 	}
-	content, err := findMissingPackFiles(ctx, root, receipt.PackFiles, packDestination, true)
+	content, err := findMissingPackFiles(ctx, root, activePackPaths(receipt, receipt.PackFiles), packDestination, true)
 	if err != nil {
 		return "", err
 	}
