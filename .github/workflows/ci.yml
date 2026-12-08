@@ -122,7 +122,8 @@ jobs:
             output: Samuel Client.app
           - os: darwin
             arch: arm64
-            runner: macos-15
+            # Xcode also targets Apple Silicon from an Intel runner.
+            runner: macos-15-intel
             output: Samuel Client.app
     defaults:
       run:
