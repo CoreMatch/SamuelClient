@@ -701,9 +701,21 @@ func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCL
 
 		verify := fileVerify{size: artifact.Size, sha1: artifact.SHA1}
 		if artifactOnDisk(artifactPath, verify, verifyHashes) {
+			// A library that was never measured is credited but flagged: the
+			// download centre must not claim a file was verified when the
+			// recipe carried nothing to verify it with.
+			action := ArtifactCached
+			if !verify.hasLength() && !verify.hasHash() {
+				action = ArtifactUnverifiable
+			}
+			recordArtifact(ctx, ArtifactReceipt{Path: artifactPath, Name: lib.Name, Size: artifact.Size, Hash: artifact.SHA1, Action: action})
 			downloaded += artifact.Size
 			continue // already satisfied on disk
 		}
+		// Anything still on disk at this point failed the check above, so the
+		// download that follows replaces bytes rather than filling a hole.
+		_, statErr := os.Stat(artifactPath)
+		replacing := statErr == nil
 
 		url := b.rewriteGameURL(artifact.URL)
 		if url == "" {
@@ -720,6 +732,9 @@ func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCL
 			}
 			failures = append(failures, fmt.Sprintf("failed to download %s: %s", lib.Name, result.Error))
 			continue // try the remaining libraries instead of failing the stage
+		}
+		if replacing {
+			recordArtifact(ctx, ArtifactReceipt{Path: artifactPath, Name: lib.Name, Size: artifact.Size, Hash: artifact.SHA1, Action: ArtifactReplaced})
 		}
 
 		downloaded += artifact.Size

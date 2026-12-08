@@ -117,6 +117,7 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 	type job struct {
 		name, path, relativeURL, hash string
 		size                          int64
+		replacing                     bool
 	}
 	var pending []job
 	var total, downloaded int64
@@ -136,10 +137,12 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 		subDir := obj.Hash[:2]
 		path := filepath.Join(assetsDir, "objects", subDir, obj.Hash)
 		if assetOnDisk(path, obj.Size) {
+			recordArtifact(ctx, ArtifactReceipt{Path: path, Name: name, Size: obj.Size, Hash: obj.Hash, Action: ArtifactCached})
 			downloaded += obj.Size
 			continue
 		}
-		pending = append(pending, job{name, path, "/" + subDir + "/" + obj.Hash, obj.Hash, obj.Size})
+		_, statErr := os.Stat(path)
+		pending = append(pending, job{name, path, "/" + subDir + "/" + obj.Hash, obj.Hash, obj.Size, statErr == nil})
 	}
 
 	workCtx, stop := context.WithCancelCause(ctx)
@@ -159,6 +162,11 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 					stop(fmt.Errorf("failed to download asset %s (%s): %w", task.name, task.relativeURL, err))
 					return
 				}
+				action := ArtifactDownloaded
+				if task.replacing {
+					action = ArtifactReplaced
+				}
+				recordArtifact(workCtx, ArtifactReceipt{Path: task.path, Name: task.name, Size: task.size, Hash: task.hash, Action: action})
 				if progressCallback != nil {
 					progressMu.Lock()
 					downloaded += task.size

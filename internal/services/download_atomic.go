@@ -168,6 +168,13 @@ func (b *BMCLAPIService) downloadToFile(ctx context.Context, url, destPath strin
 	if err != nil {
 		return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
 	}
+	recordArtifact(ctx, ArtifactReceipt{
+		Path:   destPath,
+		Name:   filepath.Base(destPath),
+		Size:   written,
+		Hash:   verify.sha1,
+		Action: ArtifactDownloaded,
+	})
 	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
 		"path": destPath,
 		"size": written,
