@@ -157,14 +157,23 @@ func (b *BMCLAPIService) repairPlan(ctx context.Context, gameDir, versionID stri
 		})
 	}
 
+	wanted := make(map[string]bool, len(actionable))
+	for _, exp := range actionable {
+		wanted[exp.rel] = true
+	}
+
 	report.Failures = append(report.Failures, b.repairJar(ctx, gameDir, recipeJarVersionID(versionID, recipe), recipe, progress)...)
-	report.Failures = append(report.Failures, b.repairLibraries(ctx, gameDir, libs, progress)...)
+	report.Failures = append(report.Failures, b.repairLibraries(ctx, gameDir, libs, wanted, progress)...)
 	report.Failures = append(report.Failures, b.repairNatives(ctx, gameDir, recipeJarVersionID(versionID, recipe), libs, progress)...)
 	report.Failures = append(report.Failures, b.repairAssets(ctx, gameDir, recipe, progress)...)
 
 	for _, exp := range actionable {
 		after := classifyArtifact(gameDir, exp)
-		if needsRepair(after.Action) {
+		// The only proof that an item was fixed is that the disk now agrees with the
+		// recipe. Trusting the transfer's exit status, or the plan's action alone,
+		// made a gap that could not be filled look like a completed download, because
+		// the plan-level expectation carried the source URL and this one does not.
+		if after.State != RepairStateOK {
 			report.Summary.Failed++
 			report.Failures = append(report.Failures, fmt.Sprintf("%s is still %s", exp.rel, after.State))
 			continue
@@ -197,8 +206,8 @@ func (b *BMCLAPIService) repairJar(ctx context.Context, gameDir, jarID string, r
 		return nil
 	}
 	rel := fmt.Sprintf("versions/%s/%s.jar", jarID, jarID)
-	// The source is part of the expectation: without it an absent jar is classified
-	// "the recipe gives no source" and skipped instead of refilled.
+	// The source is part of the expectation: without it an absent jar would be
+	// classified "the recipe gives no source" and skipped instead of refilled.
 	exp := repairExpectation{rel: rel, category: RepairCatJar, size: client.Size,
 		sha1: client.SHA1, url: b.rewriteGameURL(client.URL)}
 	if !needsRepair(classifyArtifact(gameDir, exp).Action) {
@@ -221,14 +230,21 @@ func (b *BMCLAPIService) repairJar(ctx context.Context, gameDir, jarID string, r
 	return nil
 }
 
-// repairLibraries runs the hash-verifying library pass, which replaces a corrupt
-// dependency instead of skipping it because the name exists.
-func (b *BMCLAPIService) repairLibraries(ctx context.Context, gameDir string, libs []BMCLLibrary, progress PackProgress) []string {
+// repairLibraries runs the hash-verifying library pass over the dependencies the
+// plan marked for action. A library the plan preserved is never re-fetched: the
+// transfer layer alone only pins a length when the recipe records no hash, so
+// running it across the whole recipe would publish over a dependency the player
+// replaced themselves.
+func (b *BMCLAPIService) repairLibraries(ctx context.Context, gameDir string, libs []BMCLLibrary, wanted map[string]bool, progress PackProgress) []string {
 	applicable := make([]BMCLLibrary, 0, len(libs))
 	for _, lib := range libs {
-		if shouldDownloadLibrary(lib) {
-			applicable = append(applicable, lib)
+		if !shouldDownloadLibrary(lib) {
+			continue
 		}
+		if rel := libraryArtifactRel(lib); rel == "" || !wanted[rel] {
+			continue
+		}
+		applicable = append(applicable, lib)
 	}
 	if len(applicable) == 0 {
 		return nil

@@ -138,17 +138,13 @@ func (b *BMCLAPIService) instanceExpectations(ctx context.Context, jarID string,
 		if !shouldDownloadLibrary(lib) {
 			continue
 		}
-		artifact := lib.Downloads.Artifact
-		rel := artifact.Path
+		rel := libraryArtifactRel(lib)
 		if rel == "" {
-			parts := strings.Split(lib.Name, ":")
-			if len(parts) != 3 {
-				continue
-			}
-			rel = strings.ReplaceAll(parts[0], ".", "/") + "/" + parts[1] + "/" + parts[2] + "/" + parts[1] + "-" + parts[2] + ".jar"
+			continue
 		}
+		artifact := lib.Downloads.Artifact
 		exps = append(exps, repairExpectation{
-			rel: "libraries/" + filepath.ToSlash(rel), category: RepairCatLibrary,
+			rel: rel, category: RepairCatLibrary,
 			size: artifact.Size, sha1: artifact.SHA1,
 			url: b.rewriteGameURL(artifact.URL),
 		})
@@ -188,6 +184,21 @@ func (b *BMCLAPIService) instanceExpectations(ctx context.Context, jarID string,
 		}
 	}
 	return exps, notes
+}
+
+// libraryArtifactRel is the instance-relative path a library artifact belongs at.
+// downloadLibraries derives the same path from the maven coordinates when a recipe
+// omits one, so planning and execution agree on which file a library owns.
+func libraryArtifactRel(lib BMCLLibrary) string {
+	if path := lib.Downloads.Artifact.Path; path != "" {
+		return "libraries/" + filepath.ToSlash(path)
+	}
+	parts := strings.Split(lib.Name, ":")
+	if len(parts) != 3 {
+		return ""
+	}
+	return "libraries/" + strings.ReplaceAll(parts[0], ".", "/") + "/" + parts[1] + "/" + parts[2] +
+		"/" + parts[1] + "-" + parts[2] + ".jar"
 }
 
 func (b *BMCLAPIService) nativesNeeded(libs []BMCLLibrary) bool {
