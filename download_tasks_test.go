@@ -196,6 +196,42 @@ func TestDownloadTaskRetryKeepsRowAndRefetchesOnlyBrokenFile(t *testing.T) {
 	if second.Total <= 0 || second.Downloaded != second.Total {
 		t.Errorf("byte counters = %d/%d, want a complete stage", second.Downloaded, second.Total)
 	}
+	if second.Kind != taskKindVersion || second.VersionID != taskID {
+		t.Errorf("row = %s of %s, want the operation and the version it fills", second.Kind, second.VersionID)
+	}
+	if !second.Retryable || second.UpdatedAt <= 0 {
+		t.Errorf("row = retryable:%v updated:%d, a finished task must still offer its next step",
+			second.Retryable, second.UpdatedAt)
+	}
+}
+
+// Every event names the task, the attempt it belongs to and what the centre may
+// offer next, so a listener can render an entry without fetching the list first.
+func TestDownloadPayloadNamesTaskAttemptAndNextStep(t *testing.T) {
+	app := newTestApp()
+	app.trackTask(downloadTaskSpec{ID: "1.20.1", Kind: taskKindVersion, VersionID: "1.20.1",
+		Name: "Minecraft 1.20.1", Retry: func() *models.ApiResponse { return &models.ApiResponse{Success: true} }})
+
+	payload := app.downloadPayload("1.20.1", map[string]interface{}{"stage": "jar"})
+	if payload["task_id"] != "1.20.1" || payload["version_id"] != "1.20.1" {
+		t.Errorf("payload ids = %v/%v, want the task key in both fields", payload["task_id"], payload["version_id"])
+	}
+	if payload["attempt"] != 1 || payload["kind"] != taskKindVersion || payload["retryable"] != true {
+		t.Errorf("payload = %+v, want attempt 1, kind %s and a retry offer", payload, taskKindVersion)
+	}
+
+	// An event for a task the registry never saw still identifies itself, but it
+	// cannot invent an operation kind or a retry promise.
+	orphan := app.downloadPayload("orphan", map[string]interface{}{"stage": "failed"})
+	if orphan["task_id"] != "orphan" || orphan["attempt"] != 1 || orphan["stage"] != "failed" {
+		t.Errorf("orphan payload = %+v, want the id echoed with attempt 1 and its own stage", orphan)
+	}
+	if _, hasKind := orphan["kind"]; hasKind {
+		t.Errorf("orphan payload invented an operation kind: %+v", orphan)
+	}
+	if _, hasRetry := orphan["retryable"]; hasRetry {
+		t.Errorf("orphan payload promised a retry it cannot perform: %+v", orphan)
+	}
 }
 
 // E1.3: cancelling leaves the artifacts that are already complete on disk and

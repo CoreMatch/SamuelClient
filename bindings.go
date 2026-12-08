@@ -19,10 +19,14 @@ package main
 //     and ends when the process exits.
 //   - "download:progress" — progress while DownloadVersion installs a
 //     version. Payload: {"task_id": string, "version_id": string, "attempt":
-//     number, "stage": "started"|"jar"|"library"|"native"|"asset"|"loader"|
+//     number, "kind": "version"|"loader"|"java"|"modpack"|"modpack-repair"|
+//     "instance-create"|"instance-copy", "retryable": bool, "stage": "started"|
+//     "jar"|"library"|"native"|"asset"|"loader"|
 //     "java-download"|"java-extract"|"cancelling"|
 //     "completed"|"failed"|"cancelled", "name": string,
-//     "downloaded": number, "total": number, "error"?: string}. task_id and
+//     "downloaded": number, "total": number, "error"?: string}. kind and
+//     retryable let the download centre label an entry and decide whether to
+//     offer a retry without first fetching the list. task_id and
 //     version_id carry the same value: the key the task was started under (a
 //     Minecraft version id, a loader id, "java-<major>", an instance or modpack
 //     task id), which is also what CancelInstall accepts. attempt counts task

@@ -315,12 +315,19 @@ type taskView struct {
 	// modpack repair, for instance) is reported as not retryable so the UI
 	// offers to go back to the entry that started it instead.
 	Retryable bool `json:"retryable"`
+	// UpdatedAt is when the task last changed, in epoch milliseconds. A refresh
+	// of the list must not overwrite an event the frontend has already applied,
+	// so the two views carry the same clock.
+	UpdatedAt int64 `json:"updated_at"`
 }
 
 // GetDownloadTasks lists the download tasks this session has started, newest
-// first among finished ones, so the download centre can restore its whole state
-// after the user navigates away and back. It never reads the disk; the receipts
-// describe what the running tasks decided about.
+// first, so the download centre can restore its whole state after the user
+// navigates away and back: what the task is doing, how far it got, whether it
+// can be retried, and what it decided about every file it reached. The receipt
+// list belongs to the attempt now on screen: a retry re-records a file under its
+// new decision, so a file fetched on the first try that was then replaced on the
+// second is listed once, as replaced. It never reads the disk.
 func (a *App) GetDownloadTasks() *models.ApiResponse {
 	tasks := a.taskSnapshot()
 	views := make([]taskView, 0, len(tasks))
@@ -342,6 +349,7 @@ func (a *App) GetDownloadTasks() *models.ApiResponse {
 			Params:     task.Params,
 			Receipts:   task.receipts,
 			Retryable:  task.retryKnown,
+			UpdatedAt:  task.UpdatedAt.UnixMilli(),
 		})
 	}
 	return &models.ApiResponse{Success: true, Data: views}
@@ -416,13 +424,15 @@ func (a *App) downloadPayload(taskID string, fields map[string]interface{}) map[
 // what the pre-download-centre events implied, and a nil task keeps the id the
 // caller supplied so version_id never goes empty.
 func payloadFor(taskID string, task *downloadTask, fields map[string]interface{}) map[string]interface{} {
-	payload := make(map[string]interface{}, len(fields)+3)
+	payload := make(map[string]interface{}, len(fields)+5)
 	attempt := 1
 	if task != nil {
 		taskID = task.ID
 		if task.Attempt > 0 {
 			attempt = task.Attempt
 		}
+		payload["kind"] = task.Kind
+		payload["retryable"] = task.retryKnown
 	}
 	payload["task_id"] = taskID
 	payload["version_id"] = taskID
