@@ -671,7 +671,8 @@ func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCL
 	// Progress is cumulative across the whole stage: total is the byte sum of
 	// every applicable library and downloaded grows as each one completes, so
 	// the bar advances 0->100 instead of reporting (size, size) == 100% for
-	// every single file. Already-present libraries are credited silently.
+	// every single file. Already-present libraries are reported too: a stage
+	// that ends on cache hits must still reach its byte total.
 	var total int64
 	for _, lib := range libraries {
 		if shouldDownloadLibrary(lib) && len(strings.Split(lib.Name, ":")) == 3 {
@@ -710,6 +711,9 @@ func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCL
 			}
 			recordArtifact(ctx, ArtifactReceipt{Path: artifactPath, Name: lib.Name, Size: artifact.Size, Hash: artifact.SHA1, Action: action})
 			downloaded += artifact.Size
+			if progressCallback != nil {
+				progressCallback(lib.Name, downloaded, total)
+			}
 			continue // already satisfied on disk
 		}
 		// Anything still on disk at this point failed the check above, so the

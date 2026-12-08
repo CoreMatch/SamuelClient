@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -183,6 +184,68 @@ func TestDownloadLibrariesProgressIsCumulative(t *testing.T) {
 		if e != want[i] {
 			t.Errorf("event %d = %+v, want %+v (cumulative toward stage total)", i, e, want[i])
 		}
+	}
+}
+
+// A stage that ends on cache hits must still report its byte total. Cached
+// libraries used to be credited without a progress call, so a repair or retry
+// whose last files were already on disk left the download centre showing a
+// part-complete stage.
+func TestDownloadLibrariesCacheHitsCompleteTheStageProgress(t *testing.T) {
+	const (
+		freshBody  = "fresh-library"
+		cachedBody = "cached-library-body"
+	)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch r.URL.Path {
+		case "/fresh":
+			io.WriteString(w, freshBody)
+		case "/cached":
+			io.WriteString(w, cachedBody)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	libsDir := t.TempDir()
+	libraryPath := func(name string) string {
+		return filepath.Join(libsDir, "com", "example", name, "1.0", name+"-1.0.jar")
+	}
+	if err := os.MkdirAll(filepath.Dir(libraryPath("cached")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(libraryPath("cached"), []byte(cachedBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	libs := []BMCLLibrary{
+		{Name: "com.example:fresh:1.0", Downloads: BMCLLibraryDownloads{Artifact: BMCLArtifact{
+			URL: srv.URL + "/fresh", SHA1: wantSHA1(freshBody), Size: int64(len(freshBody))}}},
+		{Name: "com.example:cached:1.0", Downloads: BMCLLibraryDownloads{Artifact: BMCLArtifact{
+			URL: srv.URL + "/cached", SHA1: wantSHA1(cachedBody), Size: int64(len(cachedBody))}}},
+	}
+
+	type ev struct{ name string; downloaded, total int64 }
+	var events []ev
+	result := NewBMCLAPIServiceWithBaseURL(srv.URL).DownloadLibraries(context.Background(), libs, libsDir,
+		func(name string, downloaded, total int64) {
+			events = append(events, ev{name, downloaded, total})
+		})
+	if !result.Success {
+		t.Fatalf("DownloadLibraries failed: %s", result.Error)
+	}
+	if len(events) != len(libs) {
+		t.Fatalf("progress events = %d, want one per library: %+v", len(events), events)
+	}
+	wantTotal := int64(len(freshBody) + len(cachedBody))
+	if last := events[len(events)-1]; last.downloaded != wantTotal || last.total != wantTotal {
+		t.Errorf("final progress = %d/%d, want the complete stage %d/%d", last.downloaded, last.total, wantTotal, wantTotal)
+	}
+	if requests.Load() != 1 {
+		t.Errorf("requests = %d, want only the missing library fetched", requests.Load())
 	}
 }
 
