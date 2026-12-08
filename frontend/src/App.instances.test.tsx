@@ -71,6 +71,8 @@ vi.mock('../wailsjs/go/main/App', () => ({
   })),
   KeychainStatus: vi.fn(async () => ({ success: true, data: { available: true, backend: 'keychain' } })),
   CancelInstall: vi.fn(async () => ({ success: true })),
+  GetDownloadTasks: vi.fn(async () => ({ success: true, data: [] })),
+  RetryDownload: vi.fn(async () => ({ success: true })),
   GetUpdateStatus: vi.fn(async () => ({
     success: true,
     data: { state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false, downloaded: 0, total: 0, error: '' },

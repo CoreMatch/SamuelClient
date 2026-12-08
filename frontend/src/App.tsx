@@ -25,8 +25,8 @@ import { Callout } from './ui/callout';
 import { TooltipProvider } from './ui/tooltip';
 import DownloadQueue from './components/DownloadQueue';
 import { UpdateDialog } from './components/UpdateDialog';
-import { updateDownloadQueue } from './downloadQueue';
-import type { DownloadProgressEvent, DownloadTask } from './downloadQueue';
+import { mergeServerTasks, updateDownloadQueue } from './downloadQueue';
+import type { DownloadProgressEvent, DownloadTask, ServerDownloadTask } from './downloadQueue';
 import { useUpdateStatus } from './useUpdateStatus';
 import {
   GetPendingHandoff,
@@ -35,6 +35,8 @@ import {
   LaunchGame,
   KeychainStatus,
   CancelInstall,
+  GetDownloadTasks,
+  RetryDownload,
 } from '../wailsjs/go/main/App';
 import { EventsOn, EventsOff } from '../wailsjs/runtime/runtime';
 
@@ -137,9 +139,28 @@ export default function App() {
 
   // Keep the queue listener in the app shell so it remains mounted while
   // page-level views are replaced during navigation.
-  useEffect(() => EventsOn('download:progress', (payload: DownloadProgressEvent) => {
-    setDownloadTasks(current => updateDownloadQueue(current, payload));
-  }), []);
+  //
+  // The events only carry what a running stage reports; the session list is the
+  // source for the per-file receipts and for tasks that started before this
+  // view mounted, so it is read on mount and after every terminal event.
+  const refreshDownloadTasks = useCallback(() => {
+    GetDownloadTasks()
+      .then(result => {
+        const rows = result.success && Array.isArray(result.data) ? result.data as ServerDownloadTask[] : [];
+        setDownloadTasks(current => mergeServerTasks(current, rows));
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshDownloadTasks();
+    return EventsOn('download:progress', (payload: DownloadProgressEvent) => {
+      setDownloadTasks(current => updateDownloadQueue(current, payload));
+      if (payload.stage === 'completed' || payload.stage === 'failed' || payload.stage === 'cancelled') {
+        refreshDownloadTasks();
+      }
+    });
+  }, [refreshDownloadTasks]);
 
   // Re-hydrate a pending handoff (survives reload) and follow backend
   // lifecycle events (INTEROP-SPEC §6/§7).
@@ -500,8 +521,14 @@ export default function App() {
 
           <DownloadQueue
             tasks={downloadTasks}
-            onCancel={versionId => { void CancelInstall(versionId).catch(() => {}); }}
-            onDismiss={versionId => setDownloadTasks(current => current.filter(task => task.versionId !== versionId))}
+            onCancel={taskId => { void CancelInstall(taskId).catch(() => {}); }}
+            onRetry={taskId => {
+              // A refused retry (still running, or no safe request on record) is
+              // reported by the list itself: refresh so the row shows the truth
+              // instead of an optimistic restart.
+              void RetryDownload(taskId).then(refreshDownloadTasks).catch(() => {});
+            }}
+            onDismiss={taskId => setDownloadTasks(current => current.filter(task => (task.taskId || task.versionId) !== taskId))}
           />
 
           <div className="mt-auto p-4">
