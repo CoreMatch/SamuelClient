@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Asset, type AssetId } from '@ha/ui';
 import HomeView from './components/HomeView';
+import InstanceLibrary from './components/InstanceLibrary';
 import VersionManager from './components/VersionManager';
 import ProfileView from './components/ProfileView';
 import SettingsView from './components/SettingsView';
@@ -14,8 +15,10 @@ import {
   clearStoredAccounts,
 } from './accountStorage';
 import { isPlayableVersion, type DiskVersion, type InstalledVersion, type HandoffPayload } from './types';
-import { t } from './i18n';
+import { t, initLocale } from './i18n';
 import type { I18nKey } from './i18n';
+import { launchInstance, loadLaunchContext, sessionGap } from './launch';
+import type { InstanceRow } from './instanceLibrary';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Callout } from './ui/callout';
@@ -37,16 +40,21 @@ import { EventsOn, EventsOff } from '../wailsjs/runtime/runtime';
 
 interface NavItem {
   id: string;
-  labelKey: 'nav.play' | 'nav.versions' | 'nav.profile' | 'nav.settings';
+  labelKey: 'nav.instances' | 'nav.play' | 'nav.versions' | 'nav.profile' | 'nav.settings';
   icon: AssetId;
 }
 
 const navItems: NavItem[] = [
+  { id: 'instances', labelKey: 'nav.instances', icon: 'icon-version' },
   { id: 'home', labelKey: 'nav.play', icon: 'icon-play' },
-  { id: 'versions', labelKey: 'nav.versions', icon: 'icon-version' },
+  { id: 'versions', labelKey: 'nav.versions', icon: 'icon-settings' },
   { id: 'profile', labelKey: 'nav.profile', icon: 'mode-avatar' },
   { id: 'settings', labelKey: 'nav.settings', icon: 'icon-settings' },
 ];
+
+// The catalog follows the browser language at startup: Chinese browsers get
+// zh-CN, everything else stays English (spec 0012 §4).
+initLocale();
 
 const VERSION_STORAGE_KEY = 'selected_version';
 
@@ -62,8 +70,17 @@ function readStoredVersion(): InstalledVersion | null {
 }
 
 export default function App() {
-  const [selectedView, setSelectedView] = useState<string>('home');
+  // The instance library is the landing view (spec 0012 §5.1); the Play page
+  // stays reachable from the nav rail.
+  const [selectedView, setSelectedView] = useState<string>('instances');
   const [selectedVersion, setSelectedVersion] = useState<InstalledVersion | null>(readStoredVersion);
+  // Row-scoped launch state: the row whose launch is in flight (double-click
+  // guard), the row remembered across a login detour, and the row to focus
+  // once that login succeeds (spec 0012 §5.1).
+  const [launchingRowKey, setLaunchingRowKey] = useState<string | null>(null);
+  const [pendingRow, setPendingRow] = useState<{ row: InstanceRow; accountKey: string } | null>(null);
+  const [focusRowKey, setFocusRowKey] = useState('');
+  const rowLaunchPending = useRef(false);
   const [currentAccount, setCurrentAccount] = useState<StoredAccount | null>(null);
   const [accountsReady, setAccountsReady] = useState(false);
   const autoAttempt = useRef('');
@@ -286,7 +303,9 @@ export default function App() {
     }
     setCurrentAccount(savedAccount);
     setShowLogin(false);
-    setSelectedView('home');
+    // A row clicked before the login detour stays in the library; the restore
+    // effect below focuses it instead of jumping to the Play page.
+    if (!pendingRow) setSelectedView('home');
     // Auto-resume a pending match handoff after login (INTEROP-SPEC §6).
     if (handoff?.version === 1) {
       void joinHandoff(savedAccount);
@@ -307,11 +326,52 @@ export default function App() {
     }
   };
 
+  // Launch exactly the row that was clicked, through the shared Play-page
+  // launch path (spec 0012 §5.1). Without a usable session the row is
+  // remembered and the existing login view opens; nothing launches until the
+  // player clicks the row again after signing in.
+  const handleLaunchRow = useCallback(async (row: InstanceRow): Promise<boolean> => {
+    if (rowLaunchPending.current) return false;
+    const gap = sessionGap(currentAccount);
+    if (gap || !currentAccount) {
+      // Remember which account owned the click so a later account switch
+      // discards the waiting row instead of launching it.
+      setPendingRow({ row, accountKey: currentAccount?.id ?? '' });
+      setShowLogin(true);
+      return false;
+    }
+    rowLaunchPending.current = true;
+    setLaunchingRowKey(row.key);
+    try {
+      const outcome = await launchInstance(row, currentAccount, await loadLaunchContext());
+      return outcome.status === 'launched';
+    } finally {
+      rowLaunchPending.current = false;
+      setLaunchingRowKey(null);
+    }
+  }, [currentAccount]);
+
+  // A restored login only hands control back to the row the player clicked:
+  // focus it, never launch it (spec 0012 §5.1).
+  useEffect(() => {
+    // A handoff keeps its own authorization flow; never steer the view away
+    // from it while a payload is pending.
+    if (showLogin || !pendingRow || handoff) return;
+    // A row remembered for another account is stale once that account is gone.
+    const stillOwned = pendingRow.accountKey === '' || pendingRow.accountKey === currentAccount?.id;
+    setSelectedView('instances');
+    if (stillOwned) setFocusRowKey(pendingRow.row.key);
+    setPendingRow(null);
+  }, [showLogin, pendingRow, currentAccount, handoff]);
+
   const handleSignOut = async () => {
     await clearStoredAccounts(currentAccount ? [currentAccount.id] : []);
     setCurrentAccount(null);
     setTokenStorageWarning('');
     setShowLogin(false);
+    // A pending row belongs to the account that just went away.
+    setPendingRow(null);
+    setFocusRowKey('');
     setSelectedView('profile');
   };
 
@@ -329,6 +389,19 @@ export default function App() {
     }
 
     switch (selectedView) {
+      case 'instances':
+        return (
+          <InstanceLibrary
+            selectedVersion={selectedVersion}
+            onLaunchRow={handleLaunchRow}
+            onSelectVersion={handleVersionSelect}
+            launchingKey={launchingRowKey}
+            focusKey={focusRowKey}
+            onFocusHandled={() => setFocusRowKey('')}
+            onCreateInstance={() => setSelectedView('versions')}
+            onAddGameFolder={handleOpenSettings}
+          />
+        );
       case 'home':
         return (
           <HomeView
@@ -411,6 +484,8 @@ export default function App() {
                   onClick={() => {
                     setSelectedView(item.id);
                     setShowLogin(false);
+                    // Leaving the login detour abandons the pending row.
+                    setPendingRow(null);
                   }}
                   className={`flex h-10 w-full items-center gap-3 rounded-md px-3.5 text-base font-medium transition-colors duration-150 ease-standard ${
                     active ? 'bg-white/7 text-ink' : 'text-ink-muted hover:bg-white/4 hover:text-ink'
@@ -436,6 +511,7 @@ export default function App() {
                 onClick={() => {
                   setSelectedView('profile');
                   setShowLogin(false);
+                  setPendingRow(null);
                 }}
                 className="flex w-full items-center gap-3 rounded-md border border-edge bg-raised p-3 text-left transition-colors duration-150 hover:border-edge-strong"
               >

@@ -10,6 +10,7 @@ vi.mock('@ha/ui', () => ({
 }));
 
 vi.mock('./components/HomeView', () => ({ default: () => 'Home page' }));
+vi.mock('./components/InstanceLibrary', () => ({ default: () => 'Instances page' }));
 vi.mock('./components/VersionManager', () => ({ default: () => 'Versions page' }));
 vi.mock('./components/ProfileView', () => ({ default: () => 'Profile page' }));
 vi.mock('./components/SettingsView', () => ({ default: () => 'Settings page' }));
@@ -70,7 +71,11 @@ describe('App download queue', () => {
 
   it('keeps live download progress visible when switching pages', async () => {
     render(<App />);
-    expect(await screen.findByText('Home page')).toBeTruthy();
+    // The instance library is the landing view (spec 0012 §5.1); Play is one
+    // navigation click away.
+    expect(await screen.findByText('Instances page')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(screen.getByText('Home page')).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Download queue' })).toBeNull();
     const onProgress = eventListeners.get('download:progress');
     expect(onProgress).toBeTypeOf('function');
