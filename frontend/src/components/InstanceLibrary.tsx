@@ -3,7 +3,7 @@
 // folder badges, a guarded "open folder" action and recency ordering.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Hammer, MoreVertical, Play } from 'lucide-react';
+import { Copy, FolderOpen, Hammer, MoreVertical, Play } from 'lucide-react';
 import { versionKey, type DiskVersion, type InstalledVersion } from '../types';
 import {
   badgesFor,
@@ -17,11 +17,22 @@ import {
 } from '../instanceLibrary';
 import { readVersionNicknames } from '../versionNicknames';
 import { t } from '../i18n';
+import { installStepKey, stageIcon, useInstallProgress } from '../useInstallProgress';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Callout } from '../ui/callout';
+import { Dialog } from '../ui/dialog';
+import { TextField } from '../ui/field';
+import { Progress } from '../ui/progress';
 import { EmptyState, LoadingSkeleton } from './states';
-import { GetInstalledVersions, GetLastLaunchTimes, OpenGameDir } from '../../wailsjs/go/main/App';
+import {
+  CancelInstall,
+  CopyInstance,
+  GetInstalledVersions,
+  GetLastLaunchTimes,
+  OpenGameDir,
+} from '../../wailsjs/go/main/App';
+import { services } from '../../wailsjs/go/models';
 
 export interface InstanceLibraryProps {
   selectedVersion: InstalledVersion | null;
@@ -76,7 +87,11 @@ export default function InstanceLibrary({
   const [openMenuKey, setOpenMenuKey] = useState('');
   const [actionError, setActionError] = useState('');
   const [busyRow, setBusyRow] = useState('');
+  // copyRow is the instance the copy dialog is open for (spec 0012 §6.2).
+  const [copyRow, setCopyRow] = useState<InstanceRow | null>(null);
   const launchRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  // pendingFocusRef holds the copied row's key until the rescan renders it.
+  const pendingFocusRef = useRef('');
 
   const refreshTimes = useCallback(async () => {
     try {
@@ -167,6 +182,32 @@ export default function InstanceLibrary({
       }));
     }
   };
+
+  // A finished copy becomes the selected row and gets focus once the rescan
+  // renders it, the same rule as every other row change (spec 0012 §6.2).
+  const handleCopied = async (source: InstanceRow, result: CopyResult) => {
+    const version = copyToVersion(source, result);
+    setCopyRow(null);
+    setActionError('');
+    if (!version) {
+      await reload();
+      return;
+    }
+    onSelectVersion(version);
+    pendingFocusRef.current = versionKey(version);
+    await reload();
+    await refreshTimes();
+  };
+
+  useEffect(() => {
+    const key = pendingFocusRef.current;
+    if (!key || status !== 'ready') return;
+    const node = launchRefs.current[key];
+    // The new root is not rendered yet; stay pending and retry on the next pass.
+    if (!node) return;
+    pendingFocusRef.current = '';
+    node.focus();
+  }, [status, rows]);
 
   if (status === 'loading') {
     return (
@@ -308,6 +349,14 @@ export default function InstanceLibrary({
                             type="button"
                             role="menuitem"
                             className="flex items-center gap-2 rounded px-3 py-2 text-left text-sm text-ink hover:bg-white/6"
+                            onClick={() => { setOpenMenuKey(''); setCopyRow(row); }}
+                          >
+                            <Copy size={15} aria-hidden /> {t('instances.copy')}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="flex items-center gap-2 rounded px-3 py-2 text-left text-sm text-ink hover:bg-white/6"
                             onClick={() => void handleOpenFolder(row)}
                           >
                             <FolderOpen size={15} aria-hidden /> {t('instances.openFolder')}
@@ -322,6 +371,194 @@ export default function InstanceLibrary({
           })}
         </ul>
       </div>
+      {copyRow && (
+        <CopyInstanceDialog
+          row={copyRow}
+          label={displayName(copyRow, nicknames)}
+          onClose={() => setCopyRow(null)}
+          onCopied={result => void handleCopied(copyRow, result)}
+        />
+      )}
     </div>
+  );
+}
+
+// copySwitches is the five independent toggles of spec 0012 §6.2, in the order
+// the dialog shows them; the keys are the backend request field names.
+const copySwitches = [
+  { key: 'configs', label: 'copy.configs' },
+  { key: 'mods', label: 'copy.mods' },
+  { key: 'resource_packs', label: 'copy.resourcePacks' },
+  { key: 'shader_packs', label: 'copy.shaderPacks' },
+  { key: 'saves', label: 'copy.saves' },
+] as const;
+
+type CopySwitchKey = (typeof copySwitches)[number]['key'];
+
+// defaultCopySwitches mirrors services.DefaultInstanceCopyOptions: only 配置 and
+// 模组 start checked.
+const defaultCopySwitches: Record<CopySwitchKey, boolean> = {
+  configs: true,
+  mods: true,
+  resource_packs: false,
+  shader_packs: false,
+  saves: false,
+};
+
+// CopyResult is the service projection, kept loose on purpose so a backend
+// field rename can never crash the library view.
+interface CopyResult {
+  name?: string;
+  version_id?: string;
+  game_dir?: string;
+  loader?: string;
+  loader_version?: string;
+}
+
+// copyToVersion rebuilds a selectable row from the copy result so the library
+// addresses the new instance by version id + its own root instead of guessing.
+function copyToVersion(source: InstanceRow, result: CopyResult): InstalledVersion | null {
+  const id = result.version_id || source.id;
+  const dir = result.game_dir || '';
+  if (!dir) return null;
+  return {
+    id,
+    type: source.type,
+    installed: true,
+    gameDir: dir,
+    ...(result.name ? { name: result.name } : {}),
+    ...(result.loader ? { loaderType: result.loader } : {}),
+    ...(result.loader_version ? { loaderVersion: result.loader_version } : {}),
+  };
+}
+
+// CopyInstanceDialog duplicates an instance's launch identity into a new
+// isolated root (spec 0012 §6.2). Cancelling stops the task and the backend
+// removes its staging folder, so no partial instance can appear.
+function CopyInstanceDialog({
+  row,
+  label,
+  onClose,
+  onCopied,
+}: {
+  row: InstanceRow;
+  label: string;
+  onClose: () => void;
+  onCopied: (result: CopyResult) => void;
+}) {
+  const [name, setName] = useState(label);
+  // nameError keeps validation next to the field instead of pretending a copy
+  // was attempted and failed.
+  const [nameError, setNameError] = useState('');
+  const [switches, setSwitches] = useState<Record<CopySwitchKey, boolean>>(defaultCopySwitches);
+  const [phase, setPhase] = useState<'idle' | 'copying' | 'cancelled' | 'error'>('idle');
+  const [error, setError] = useState('');
+  const [taskID, setTaskID] = useState('');
+  const cancelRequested = useRef(false);
+  const { progress, clearProgress } = useInstallProgress();
+  const activeProgress = phase === 'copying' && taskID ? progress[taskID] ?? null : null;
+
+  const start = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setNameError(t('copy.nameMissing'));
+      return;
+    }
+    setNameError('');
+    clearProgress();
+    setError('');
+    cancelRequested.current = false;
+    const id = `copy-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    setTaskID(id);
+    setPhase('copying');
+    try {
+      const result = await CopyInstance(id, new services.InstanceCopyRequest({
+        source_dir: row.gameDir ?? '',
+        version_id: row.id,
+        name: trimmed,
+        options: { ...switches },
+      }));
+      if (!result.success) throw new Error(result.error || t('copy.failed', { error: '' }));
+      onCopied((result.data ?? {}) as CopyResult);
+    } catch (err) {
+      if (cancelRequested.current) {
+        clearProgress();
+        setPhase('cancelled');
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+        setPhase('error');
+      }
+    } finally {
+      setTaskID('');
+    }
+  };
+
+  const cancel = () => {
+    if (!taskID) return;
+    cancelRequested.current = true;
+    void CancelInstall(taskID);
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={next => { if (!next) onClose(); }}
+      title={t('copy.title', { name: label })}
+      closeLabel={t('common.close')}
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-ink-muted">{t('copy.nameHint')}</p>
+        <TextField
+          label={t('copy.name')}
+          value={name}
+          onChange={e => { setName(e.target.value); setNameError(''); }}
+          maxLength={80}
+          required
+          disabled={phase === 'copying'}
+        />
+        {nameError && <p className="-mt-2 text-sm text-danger">{nameError}</p>}
+        <fieldset disabled={phase === 'copying'}>
+          <legend className="text-sm font-medium text-ink">{t('copy.what')}</legend>
+          <div className="mt-2 space-y-1.5">
+            {copySwitches.map(item => (
+              <label key={item.key} className="flex items-center gap-2.5 text-sm text-ink">
+                <input
+                  type="checkbox"
+                  checked={switches[item.key]}
+                  onChange={e => setSwitches(prev => ({ ...prev, [item.key]: e.target.checked }))}
+                />
+                {t(item.label)}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <p className="text-sm text-ink-muted">{t('copy.always')}</p>
+        <p className="text-sm text-ink-muted">{t('copy.never')}</p>
+        {phase === 'copying' && (
+          <div>
+            <span className="mb-2 inline-flex items-center gap-2 text-sm text-ink-muted">
+              {stageIcon(activeProgress?.stage || '')}
+              {t(installStepKey(activeProgress?.stage || ''))}
+            </span>
+            <Progress value={activeProgress?.pct ?? null} />
+            <div className="mt-3 flex justify-end">
+              <Button variant="secondary" onClick={cancel}>{t('common.cancel')}</Button>
+            </div>
+          </div>
+        )}
+        {phase === 'cancelled' && <Callout tone="warning">{t('copy.cancelled')}</Callout>}
+        {phase === 'error' && <Callout tone="danger">{t('copy.failed', { error })}</Callout>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>{t('common.close')}</Button>
+          <Button
+            loading={phase === 'copying'}
+            disabled={phase === 'copying'}
+            onClick={() => void start()}
+          >
+            {phase === 'copying' ? t('copy.copying') : t('copy.start')}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
