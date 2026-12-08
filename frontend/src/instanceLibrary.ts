@@ -77,9 +77,10 @@ export function repairReason(row: InstanceRow): 'missing_json' | 'missing_jar' |
   return row.hasJson === false ? 'missing_json' : 'missing_jar';
 }
 
-// displayName is what the row shows: nickname, else pack name, else version id.
+// displayName is what the row shows: nickname, else the instance root's own
+// name (created/copied instances, spec 0012 §6), else pack name, else version id.
 export function displayName(row: InstanceRow, nicknames: Record<string, string | undefined>): string {
-  return nicknameFor(row, nicknames) || row.modpackName || row.id;
+  return nicknameFor(row, nicknames) || row.name || row.modpackName || row.id;
 }
 
 // nicknameFor reads the row key and falls back to the legacy key, so names

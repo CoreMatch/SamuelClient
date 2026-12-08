@@ -62,7 +62,8 @@ export function useInstallProgress() {
 // back to the generic game-file label instead of rendering a raw key.
 export function installStepKey(
   stage: string,
-): 'install.step.jar' | 'install.step.library' | 'install.step.native' | 'install.step.asset' | 'install.step.loader' {
+): 'install.step.jar' | 'install.step.library' | 'install.step.native' | 'install.step.asset'
+  | 'install.step.loader' | 'install.step.content' {
   switch (stage) {
     case 'library':
       return 'install.step.library';
@@ -72,6 +73,8 @@ export function installStepKey(
       return 'install.step.asset';
     case 'loader':
       return 'install.step.loader';
+    case 'copy':
+      return 'install.step.content';
     default:
       return 'install.step.jar';
   }

@@ -9,6 +9,7 @@ export interface InstalledVersion {
   loaderVersion?: string;
   inheritsFrom?: string;
   modpackName?: string;
+  name?: string; // display name recorded by an isolated instance root (spec 0012 §6)
   repairable?: boolean; // managed pack with missing files but a known recipe
   hasJson?: boolean; // version json present on disk (backend disk scan)
   hasJar?: boolean; // client jar present on disk (backend disk scan)
@@ -22,6 +23,7 @@ export interface DiskVersion {
   game_dir?: string;
   inherits_from?: string;
   modpack_name?: string;
+  name?: string;
   repairable?: boolean;
 }
 
@@ -42,6 +44,7 @@ export function diskRowFromVersion(v: DiskVersion): InstalledVersion {
     ...(v.game_dir ? { gameDir: v.game_dir } : {}),
     ...(v.inherits_from ? { inheritsFrom: v.inherits_from } : {}),
     ...(v.modpack_name ? { modpackName: v.modpack_name } : {}),
+    ...(v.name ? { name: v.name } : {}),
     ...(v.repairable ? { repairable: true } : {}),
     ...(fabric ? { loaderType: 'fabric', loaderVersion: fabric[1] } : {}),
     ...(forge ? { loaderType: 'forge', loaderVersion: forge[2] } : {}),

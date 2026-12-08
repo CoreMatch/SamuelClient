@@ -5,9 +5,7 @@ import {
   GetVersions,
   GetFabricVersions,
   GetForgeVersions,
-  DownloadVersion,
-  InstallFabricLoader,
-  InstallForgeLoader,
+  CreateInstance,
   CancelInstall,
 } from '../../wailsjs/go/main/App';
 import { LoadingSkeleton, ErrorState } from './states';
@@ -21,12 +19,13 @@ import { Field, TextField } from '../ui/field';
 import { Progress } from '../ui/progress';
 import { Callout } from '../ui/callout';
 import { RadioCards } from '../ui/radio-cards';
-import { saveVersionNickname } from '../versionNicknames';
 
 // InstallWizard implements the three-step install flow shared by HMCL/PCL2
 // (launcher research 03 §8.3): select version → select loader → confirm and
-// watch the progress. It only uses existing, verified bindings and the
-// download:progress event contract — no new backend surface.
+// watch the progress. Since spec 0012 §6.1 the confirm step creates an isolated
+// instance through the single CreateInstance binding instead of installing into
+// the default download folder, so the derived root, the name and the loader all
+// travel in one request.
 
 interface MCVersion {
   id: string;
@@ -67,14 +66,19 @@ export default function InstallWizard({ onInstalled }: InstallWizardProps) {
   const [phase, setPhase] = useState<'idle' | 'installing' | 'success' | 'error' | 'cancelled'>('idle');
   const [installError, setInstallError] = useState('');
   const [installedLabel, setInstalledLabel] = useState('');
-  const [nickname, setNickname] = useState('');
-  const [nicknameSaveError, setNicknameSaveError] = useState(false);
+  // createdRoot is the isolated folder CreateInstance published, so the success
+  // message can prove the instance lives in its own directory (spec 0012 §6.1).
+  const [createdRoot, setCreatedRoot] = useState('');
+  const [instanceName, setInstanceName] = useState('');
+  // nameError keeps validation next to the field instead of reporting a failed
+  // install that was never attempted.
+  const [nameError, setNameError] = useState('');
+  // taskID keys this run's download:progress events and the CancelInstall call.
+  const [taskID, setTaskID] = useState('');
   // download:progress subscription shared with the HomeView loader install.
   const { progress, clearProgress } = useInstallProgress();
-  // activeInstallIdRef tracks the version id currently installing so the
-  // cancel button targets the right run; cancelRequestedRef distinguishes a
-  // user cancel from a genuine failure when the install promise settles.
-  const activeInstallIdRef = useRef('');
+  // cancelRequestedRef distinguishes a user cancel from a genuine failure when
+  // the install promise settles.
   const cancelRequestedRef = useRef(false);
 
   const fetchVersions = useCallback(async () => {
@@ -152,88 +156,60 @@ export default function InstallWizard({ onInstalled }: InstallWizardProps) {
     setStep(s => Math.max(0, s - 1));
   };
 
-  const expectedLoaderVersionId = () => {
-    if (!selectedVersion) return '';
-    if (loaderType === 'fabric') return `fabric-loader-${selectedLoaderVersion}-${selectedVersion.id}`;
-    if (loaderType === 'forge') return `${selectedVersion.id}-forge-${selectedLoaderVersion}`;
-    return '';
-  };
-
   const runInstall = async () => {
     if (!selectedVersion) return;
+    const name = instanceName.trim();
+    if (!name) {
+      setNameError(t('wizard.instanceNameMissing'));
+      return;
+    }
+    setNameError('');
     // Start from a clean slate so a retry/re-install never renders a residual
     // 100% entry left over from a previous run.
     clearProgress();
     setPhase('installing');
     setInstallError('');
-    setNicknameSaveError(false);
+    setCreatedRoot('');
     cancelRequestedRef.current = false;
+    // One id per run: the backend reports progress under it and CancelInstall
+    // stops exactly this task, never an older install.
+    const id = `instance-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    setTaskID(id);
     try {
-      activeInstallIdRef.current = selectedVersion.id;
-      const download = await DownloadVersion(selectedVersion.id, '');
-      if (!download.success) {
-        throw new Error(download.error || 'Download failed');
-      }
-      // Keep the loader alongside its vanilla install even if the default changes.
-      const gameDir = download.data?.game_dir ?? '';
-      let installedVersionId = selectedVersion.id;
-      if (loaderType !== 'vanilla') {
-        // The loader reports progress under its own version id; drop the
-        // finished vanilla entry so the bar doesn't sit at the vanilla 100%
-        // while the loader profile is fetched.
-        clearProgress();
-      }
-      if (loaderType === 'fabric') {
-        activeInstallIdRef.current = `fabric-loader-${selectedLoaderVersion}-${selectedVersion.id}`;
-        const result = await InstallFabricLoader(selectedVersion.id, selectedLoaderVersion, gameDir);
-        if (!result.success) throw new Error(result.error || 'Loader install failed');
-        const data = result.data as { version_id?: string } | null;
-        installedVersionId = data?.version_id || expectedLoaderVersionId();
-        setInstalledLabel(installedVersionId);
-      } else if (loaderType === 'forge') {
-        activeInstallIdRef.current = `${selectedVersion.id}-forge-${selectedLoaderVersion}`;
-        const result = await InstallForgeLoader(selectedVersion.id, selectedLoaderVersion, gameDir);
-        if (!result.success) throw new Error(result.error || 'Loader install failed');
-        const data = result.data as { version_id?: string } | null;
-        installedVersionId = data?.version_id || expectedLoaderVersionId();
-        setInstalledLabel(installedVersionId);
-      } else {
-        setInstalledLabel(selectedVersion.id);
-      }
-      if (nickname.trim()) {
-        try {
-          saveVersionNickname({
-            id: installedVersionId,
-            type: selectedVersion.type || 'release',
-            installed: true,
-            ...(gameDir ? { gameDir } : {}),
-          }, nickname);
-        } catch {
-          setNicknameSaveError(true);
-        }
-      }
+      // The isolated root, the version chain and the loader profile are all
+      // produced by this single call; the default download target is untouched.
+      const result = await CreateInstance(
+        id,
+        name,
+        selectedVersion.id,
+        loaderType,
+        loaderType === 'vanilla' ? '' : selectedLoaderVersion,
+      );
+      if (!result.success) throw new Error(result.error || 'Create instance failed');
+      const created = result.data as { name?: string; version_id?: string; game_dir?: string } | null;
+      setInstalledLabel(created?.name || name);
+      setCreatedRoot(created?.game_dir || '');
       setPhase('success');
       onInstalled();
     } catch (err) {
       if (cancelRequestedRef.current) {
         // A user-initiated cancel finalizes cleanly rather than surfacing a
-        // failure; the backend already ran its failure cleanup so a retry is
-        // safe.
+        // failure; the backend already removed its staging folder so a retry is
+        // safe and no half-created instance is left behind.
         setPhase('cancelled');
       } else {
         setInstallError(err instanceof Error ? err.message : String(err));
         setPhase('error');
       }
     } finally {
-      activeInstallIdRef.current = '';
+      setTaskID('');
     }
   };
 
   const cancelInstall = () => {
-    const id = activeInstallIdRef.current;
-    if (!id) return;
+    if (!taskID) return;
     cancelRequestedRef.current = true;
-    void CancelInstall(id);
+    void CancelInstall(taskID);
   };
 
   const resetWizard = () => {
@@ -244,20 +220,16 @@ export default function InstallWizard({ onInstalled }: InstallWizardProps) {
     setPhase('idle');
     setInstallError('');
     setInstalledLabel('');
-    setNickname('');
-    setNicknameSaveError(false);
+    setInstanceName('');
+    setCreatedRoot('');
+    setNameError('');
     clearProgress();
   };
 
-  // The progress row follows the active install: the vanilla download first,
-  // then the loader install under its own version id.
-  const activeProgress: InstallProgress | null = (() => {
-    if (phase !== 'installing') return null;
-    const loaderId = expectedLoaderVersionId();
-    if (loaderId && progress[loaderId]) return progress[loaderId];
-    if (selectedVersion && progress[selectedVersion.id]) return progress[selectedVersion.id];
-    return null;
-  })();
+  // The progress row follows this run: the backend emits every stage of the
+  // isolated install under the run's task id.
+  const activeProgress: InstallProgress | null =
+    phase === 'installing' && taskID ? progress[taskID] ?? null : null;
 
   const filteredVersions = versions.filter(v => typeFilter === 'all' || v.type === typeFilter);
 
@@ -319,7 +291,6 @@ export default function InstallWizard({ onInstalled }: InstallWizardProps) {
                   key={version.id}
                   type="button"
                   onClick={() => {
-                    if (selectedVersion?.id !== version.id) setNickname('');
                     setSelectedVersion(version);
                   }}
                   aria-pressed={selectedVersion?.id === version.id}
@@ -431,13 +402,16 @@ export default function InstallWizard({ onInstalled }: InstallWizardProps) {
           {phase !== 'success' && (
             <div className="mt-5">
               <TextField
-                label={t('wizard.nickname')}
-                value={nickname}
-                onChange={e => setNickname(e.target.value)}
+                label={t('wizard.instanceName')}
+                value={instanceName}
+                onChange={e => { setInstanceName(e.target.value); setNameError(''); }}
                 placeholder={selectedVersion.id}
+                maxLength={80}
+                required
                 disabled={phase === 'installing'}
               />
-              <p className="mt-2 text-sm text-ink-muted">{t('wizard.nicknameHint')}</p>
+              {nameError && <p className="mt-2 text-sm text-danger">{nameError}</p>}
+              <p className="mt-2 text-sm text-ink-muted">{t('wizard.instanceNameHint')}</p>
             </div>
           )}
 
@@ -463,16 +437,9 @@ export default function InstallWizard({ onInstalled }: InstallWizardProps) {
 
           {phase === 'success' && (
             <div className="mt-5">
-              <Callout tone="success">{t('wizard.installSuccess', { version: installedLabel })}</Callout>
-              {nickname.trim() && !nicknameSaveError && (
-                <p className="mt-3 text-sm text-ink-muted">
-                  {t('wizard.nicknameSaved', { nickname: nickname.trim() })}
-                </p>
-              )}
-              {nicknameSaveError && (
-                <div className="mt-3">
-                  <Callout tone="warning">{t('wizard.nicknameSaveFailed')}</Callout>
-                </div>
+              <Callout tone="success">{t('wizard.createSuccess', { name: installedLabel })}</Callout>
+              {createdRoot && (
+                <p className="mt-3 break-all text-sm text-ink-muted">{createdRoot}</p>
               )}
             </div>
           )}
