@@ -325,6 +325,30 @@ describe('InstanceLibrary open folder (A5)', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open folder' }));
     expect(await screen.findByText(`Couldn't open ${ROOT_A}: xdg-open is not installed`)).toBeTruthy();
   });
+
+  // A5: the row menu hands the path to OpenGameDir verbatim as ONE argument —
+  // shell metacharacters are never parsed in the frontend; the backend
+  // (opendir unsupportedPathChars) refuses them without exec'ing anything and
+  // the refusal surfaces here as a readable, copyable notice.
+  it('passes a shell-metacharacter folder to the binding verbatim as a single argument', async () => {
+    const hostile = "/games/1.20.4;id|whoami&`id`$(id)<x>y";
+    await readyRows(disk('1.20.4', hostile));
+    vi.mocked(OpenGameDir).mockResolvedValue({
+      success: false,
+      data: { path: hostile, opened: false },
+      error: 'path characters are not supported',
+    });
+    renderLibrary();
+    fireEvent.click(await screen.findByRole('button', { name: `More actions: 1.20.4 (${hostile})` }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open folder' }));
+
+    await waitFor(() => expect(OpenGameDir).toHaveBeenCalledTimes(1));
+    const call = vi.mocked(OpenGameDir).mock.calls[0] as unknown[];
+    expect(call.length).toBe(1);
+    expect(call[0]).toBe(hostile);
+
+    expect(await screen.findByText(`Couldn't open ${hostile}: path characters are not supported`)).toBeTruthy();
+  });
 });
 
 describe('InstanceLibrary focus after login (A4)', () => {
