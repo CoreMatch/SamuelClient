@@ -1547,8 +1547,9 @@ func TestBuildLaunchCommandOffline(t *testing.T) {
 	contains("-Dfoo=bar")
 	contains("-Djava.library.path=" + filepath.Join(gameDir, "versions", "1.99", "natives"))
 
-	// Classpath: version jar + plain library; natives classifier libs and
-	// windows-only libs are excluded on linux.
+	// Classpath: version jar + plain library; natives-classifier jars never join
+	// (they are loaded through -Djava.library.path) and an OS-gated library joins
+	// only while running on that OS.
 	cpIdx := -1
 	for i, a := range args {
 		if a == "-cp" {
@@ -1568,8 +1569,16 @@ func TestBuildLaunchCommandOffline(t *testing.T) {
 	if strings.Contains(cp, "nat-1.0.jar") {
 		t.Errorf("classpath must exclude natives-classifier library: %q", cp)
 	}
-	if strings.Contains(cp, "win-1.0.jar") {
-		t.Errorf("classpath must exclude windows-only library on linux: %q", cp)
+	// shouldDownloadLibrary gates the rules filter on runtime.GOOS, which is the
+	// correct behaviour: a Windows host must keep the windows-only library and drop
+	// a linux-only one. The fixture only ships a windows-gated entry, so assert the
+	// matching half for the host that is running.
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(cp, "win-1.0.jar") {
+			t.Errorf("classpath must include the windows-only library on windows: %q", cp)
+		}
+	} else if strings.Contains(cp, "win-1.0.jar") {
+		t.Errorf("classpath must exclude windows-only library on %s: %q", runtime.GOOS, cp)
 	}
 	if args[cpIdx+2] != "net.minecraft.client.main.Main" {
 		t.Errorf("main class = %q, want net.minecraft.client.main.Main", args[cpIdx+2])
