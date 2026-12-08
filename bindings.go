@@ -279,6 +279,27 @@ func (a *App) ScanGameDirs() *models.ApiResponse {
 	}}
 }
 
+// OpenGameDir reveals one of the registered game roots in the system file
+// manager (spec 0012 §5.4). Unregistered, relative, or missing paths are
+// rejected; the path is passed to the file manager as a single argument, so no
+// shell parsing happens. Data is {"path": string, "opened": bool} on both the
+// success and failure paths so the UI can offer the path for copying.
+func (a *App) OpenGameDir(dir string) *models.ApiResponse {
+	return a.launcherService.OpenGameDir(dir)
+}
+
+// ==================== Instance library (read / write) ====================
+
+// GetLastLaunchTimes reports the persisted last successful launch per instance
+// row key (services.InstanceRowKey). Data is {"times": map[string]int64} with
+// unix milliseconds; unreadable or corrupt data yields an empty map so the
+// library falls back to its stable ordering.
+func (a *App) GetLastLaunchTimes() *models.ApiResponse {
+	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
+		"times": a.launcherService.LastLaunchTimes(),
+	}}
+}
+
 // ==================== Match handoff (INTEROP-SPEC) ====================
 
 // GetPendingHandoff returns the currently pending match handoff, if any.
@@ -1105,6 +1126,7 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	if bedWars.GroupID != 0 {
 		result := a.launcherService.LaunchBedWarsGame(config, version, account, logCallback, bedWars)
 		if result.Success {
+			a.markLaunchSuccess(req.VersionID, gameDir, result)
 			a.handoffMu.Lock()
 			if a.consumedHandoffs == nil {
 				a.consumedHandoffs = make(map[string]time.Time)
@@ -1117,7 +1139,26 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		}
 		return result
 	}
-	return a.launcherService.LaunchGame(config, version, account, logCallback)
+	result := a.launcherService.LaunchGame(config, version, account, logCallback)
+	if result != nil && result.Success {
+		a.markLaunchSuccess(req.VersionID, gameDir, result)
+	}
+	return result
+}
+
+// markLaunchSuccess records the row's last-launch time only when the backend
+// really started a process (pid > 0). Failed launches leave the instance
+// library ordering untouched (spec 0012 §5.2).
+func (a *App) markLaunchSuccess(versionID, gameDir string, result *models.ApiResponse) {
+	data, ok := result.Data.(map[string]interface{})
+	if !ok {
+		return
+	}
+	pid, ok := data["pid"].(int)
+	if !ok || pid <= 0 {
+		return
+	}
+	_ = a.launcherService.RecordLastLaunch(versionID, gameDir, time.Now())
 }
 
 func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch, error) {

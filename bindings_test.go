@@ -184,7 +184,7 @@ func clearLauncherSettings(t *testing.T) {
 	for _, key := range []string{
 		"launcher.max_memory", "launcher.min_memory", "launcher.java_args",
 		"launcher.game_width", "launcher.game_height", "launcher.game_dir",
-		"launcher.authlib_jar", "launcher.game_dirs",
+		"launcher.authlib_jar", "launcher.game_dirs", "launcher.last_launch",
 	} {
 		_ = repo.Delete(key)
 	}
@@ -1224,4 +1224,127 @@ func TestScanGameDirsBinding(t *testing.T) {
 	if !ok || len(dirs) != 1 || dirs[0].Path != "/fake/.minecraft" || dirs[0].VersionCount != 2 {
 		t.Fatalf("dirs = %+v, want the fake candidate", result.Data)
 	}
+}
+
+// A1: rows from two roots stay addressable on their own, and the row-scoped
+// "open folder" binding only ever opens the clicked, registered root.
+func TestA1BindingsAddressRowsPerGameRoot(t *testing.T) {
+	clearLauncherSettings(t)
+	t.Cleanup(func() { clearLauncherSettings(t) })
+	old := database.DataDirFn
+	database.DataDirFn = func() string { return t.TempDir() }
+	t.Cleanup(func() { database.DataDirFn = old })
+
+	app := newTestApp()
+	first, second := t.TempDir(), t.TempDir()
+	for _, dir := range []string{first, second} {
+		versionDir := filepath.Join(dir, "versions", "1.99")
+		if err := os.MkdirAll(versionDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(versionDir, "1.99.json"), []byte(`{}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res := app.AddGameDir(first); !res.Success {
+		t.Fatalf("AddGameDir(folder-a): %s", res.Error)
+	}
+	if res := app.AddGameDir(second); !res.Success {
+		t.Fatalf("AddGameDir(folder-b): %s", res.Error)
+	}
+
+	rows := installedRows(t, app)
+	if len(rows) != 2 || rows[0].GameDir == rows[1].GameDir {
+		t.Fatalf("rows = %+v, want one row per folder with distinct game dirs", rows)
+	}
+
+	var opened []string
+	oldOpen := services.OpenFileManager
+	services.OpenFileManager = func(dir string) error {
+		opened = append(opened, dir)
+		return nil
+	}
+	t.Cleanup(func() { services.OpenFileManager = oldOpen })
+
+	if res := app.OpenGameDir(second); !res.Success {
+		t.Fatalf("OpenGameDir(clicked row) failed: %s", res.Error)
+	}
+	if len(opened) != 1 || opened[0] != second {
+		t.Fatalf("opened = %v, want exactly the clicked root %s", opened, second)
+	}
+	wantFailure(t, app.OpenGameDir("/etc"), "")
+	wantFailure(t, app.OpenGameDir("folder-a"), "")
+}
+
+// A3: only a launch that reports a started process reorders the library, and
+// the recorded time survives a restart of the app.
+func TestA3BindingsRecordOnlyStartedLaunches(t *testing.T) {
+	clearLauncherSettings(t)
+	t.Cleanup(func() { clearLauncherSettings(t) })
+	app := newTestApp()
+
+	// A failed launch (no pid) leaves the library ordering untouched.
+	if res := app.LaunchGame(LaunchGameRequest{VersionID: "1.20.5"}); res.Success {
+		t.Fatal("launch without an account must fail")
+	}
+	times := lastLaunchTimes(t, app)
+	if len(times) != 0 {
+		t.Fatalf("times after a failed launch = %+v, want no entries", times)
+	}
+
+	// A launch that only resolves the game folder without starting still counts
+	// nothing until the backend reports a pid.
+	app.markLaunchSuccess("1.20.5", "/root/a", &models.ApiResponse{Success: true,
+		Data: map[string]interface{}{"pid": 0}})
+	if got := lastLaunchTimes(t, app); len(got) != 0 {
+		t.Fatalf("times for pid=0 = %+v, want no entries", got)
+	}
+
+	app.markLaunchSuccess("1.20.5", "/root/a", &models.ApiResponse{Success: true,
+		Data: map[string]interface{}{"pid": 4217}})
+	app.markLaunchSuccess("1.20.5", "/root/b", &models.ApiResponse{Success: true,
+		Data: map[string]interface{}{"pid": 4218}})
+
+	times = lastLaunchTimes(t, app)
+	if len(times) != 2 {
+		t.Fatalf("times = %+v, want one entry per launched row", times)
+	}
+	for _, dir := range []string{"/root/a", "/root/b"} {
+		if got := times[services.InstanceRowKey("1.20.5", dir)]; got == 0 {
+			t.Fatalf("row %s not recorded: %+v", dir, times)
+		}
+	}
+	// A freshly constructed app (process restart) reads the same persisted map.
+	restarted := newTestApp()
+	if got := lastLaunchTimes(t, restarted); len(got) != len(times) {
+		t.Fatalf("restarted times = %+v, want the persisted %d rows", got, len(times))
+	}
+}
+
+// installedRows unwraps a GetInstalledVersions payload.
+func installedRows(t *testing.T, app *App) []InstalledVersion {
+	t.Helper()
+	result := app.GetInstalledVersions()
+	if !result.Success {
+		t.Fatalf("GetInstalledVersions failed: %s", result.Error)
+	}
+	rows, ok := result.Data.(map[string]interface{})["versions"].([]InstalledVersion)
+	if !ok {
+		t.Fatalf("GetInstalledVersions data = %#v, want []InstalledVersion", result.Data)
+	}
+	return rows
+}
+
+// lastLaunchTimes unwraps the GetLastLaunchTimes payload.
+func lastLaunchTimes(t *testing.T, app *App) map[string]int64 {
+	t.Helper()
+	res := app.GetLastLaunchTimes()
+	if !res.Success {
+		t.Fatalf("GetLastLaunchTimes failed: %s", res.Error)
+	}
+	times, ok := res.Data.(map[string]interface{})["times"].(map[string]int64)
+	if !ok {
+		t.Fatalf("GetLastLaunchTimes data = %#v, want map[string]int64", res.Data)
+	}
+	return times
 }
