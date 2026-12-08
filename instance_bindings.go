@@ -145,9 +145,12 @@ func (a *App) RepairInstanceFiles(taskID, gameDir, versionID string) *models.Api
 	if gameDir == "" || versionID == "" {
 		return instanceResponse(nil, fmt.Errorf("game_dir and version_id are required"))
 	}
-	// The task is named after the root it repairs, so a second request for the same
-	// instance is refused instead of letting two runs write over each other.
-	taskID = repairTaskID(gameDir)
+	// The task is named after the run, but a caller without an id still gets one
+	// derived from the root it repairs, so a second request for the same instance is
+	// refused instead of letting two runs write over each other.
+	if taskID == "" {
+		taskID = repairTaskID(gameDir)
+	}
 	if running := a.runningTaskForDir(gameDir); running != "" {
 		return busyResponse(running)
 	}
