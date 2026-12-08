@@ -74,6 +74,9 @@ func TestA5OpenGameDirRejectsUnregisteredAndUnsafePaths(t *testing.T) {
 		{"command substitution", "$(touch " + filepath.Join(root, "pwned2") + ")"},
 		{"pipe and background", registered + " | cat &"},
 		{"newline injection", registered + "\n/etc"},
+		{"backtick substitution", registered + "; `touch pwned3`"},
+		{"output redirect", registered + " > pwned4"},
+		{"input redirect", registered + " < /etc/passwd"},
 	} {
 		res := svc.OpenGameDir(tc.dir)
 		if res.Success {
@@ -86,7 +89,7 @@ func TestA5OpenGameDirRejectsUnregisteredAndUnsafePaths(t *testing.T) {
 	if len(*calls) != 0 {
 		t.Fatalf("rejected paths must never reach the file manager, got %v", *calls)
 	}
-	for _, name := range []string{"pwned", "pwned2"} {
+	for _, name := range []string{"pwned", "pwned2", "pwned3", "pwned4"} {
 		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
 			t.Fatalf("%s: the launcher must not evaluate shell metacharacters", name)
 		}
