@@ -73,23 +73,25 @@ func instanceWriteProfile(dir, id, parent, mainClass string) *models.ApiResponse
 
 func quietPackProgress() PackProgress { return func(string, string, int64, int64) {} }
 
-// B1: the folder name is derived from Minecraft version + loader + instance name.
-func TestB1DeriveInstanceDirNameIsDerivedAndStable(t *testing.T) {
+// B1: the instance folder is opaque; the display name, version and loader never
+// participate in the path, and identical inputs still allocate two roots.
+func TestB1DeriveInstanceDirNameIsOpaqueAndNeverUsesTheName(t *testing.T) {
 	taken := func(string) bool { return false }
 	first, err := DeriveInstanceDirName("1.20.1", "fabric", "Revolution", taken)
 	if err != nil {
 		t.Fatalf("derive: %v", err)
 	}
-	if !strings.HasPrefix(first, instanceDirPrefix+"1.20.1-fabric-revolution-") {
-		t.Fatalf("name %q is not version+loader+instance derived", first)
+	if !instanceFolder.MatchString(first) || !strings.HasPrefix(first, instanceDirPrefix) {
+		t.Fatalf("name %q is not an opaque instance-<id> folder", first)
+	}
+	for _, leak := range []string{"Revolution", "revolution", "1.20.1", "fabric"} {
+		if strings.Contains(first, leak) {
+			t.Fatalf("folder %q leaks the input %q", first, leak)
+		}
 	}
 	second, err := DeriveInstanceDirName("1.20.1", "fabric", "Revolution", taken)
-	if err != nil || second != first {
-		t.Fatalf("same inputs are not re-entrant: %q vs %q, %v", first, second, err)
-	}
-	other, err := DeriveInstanceDirName("1.21.1", "fabric", "Revolution", taken)
-	if err != nil || other == first {
-		t.Fatalf("different version reused the folder: %q vs %q, %v", first, other, err)
+	if err != nil || second == first {
+		t.Fatalf("identical inputs reused the folder: %q vs %q, %v", first, second, err)
 	}
 	for _, loader := range []string{"", "Vanilla", "Fabric", "forge"} {
 		if _, err := DeriveInstanceDirName("1.20.1", loader, "x", taken); err != nil {
@@ -106,25 +108,33 @@ func TestB1DeriveInstanceDirNameIsDerivedAndStable(t *testing.T) {
 	}
 }
 
-// B1: illegal characters never reach the path, names stay bounded, and a taken
-// base name always yields a different folder.
-func TestB1DeriveInstanceDirNameSanitizesCollidesAndBounds(t *testing.T) {
-	for _, tc := range []struct{ name, want string }{
-		{"  hello world  ", "hello-world"},
-		{"Revolution: 十年之约 #2", "revolution-2"},
-		{"...hidden...", "hidden"},
-		{"v1.20*final?", "v1.20-final"},
+// B1: only the display name is validated; the folder is an opaque token that
+// never carries user text, and a taken name always yields a different one.
+func TestB1DeriveInstanceDirNameNeverLeaksNamesAndAvoidsCollisions(t *testing.T) {
+	for _, name := range []string{
+		"  hello world  ",
+		"Revolution: 十年之约 #2",
+		"...hidden...",
+		"v1.20*final?",
+		"$(rm -rf ~)",
+		";reboot",
+		"|whoami",
+		strings.Repeat("x", 80),
 	} {
-		got, err := DeriveInstanceDirName("1.20.1", "vanilla", tc.name, func(string) bool { return false })
+		got, err := DeriveInstanceDirName("1.20.1", "vanilla", name, func(string) bool { return false })
 		if err != nil {
-			t.Fatalf("name %q: %v", tc.name, err)
+			t.Fatalf("name %q: %v", name, err)
 		}
 		if !instanceFolder.MatchString(got) || strings.Contains(got, "..") {
-			t.Fatalf("name %q derived the unsafe folder %q", tc.name, got)
+			t.Fatalf("name %q produced the unsafe folder %q", name, got)
 		}
-		base := strings.TrimSuffix(got, "-"+got[strings.LastIndex(got, "-")+1:])
-		if !strings.Contains(base, tc.want) {
-			t.Fatalf("name %q derived %q, want it to contain %q", tc.name, got, tc.want)
+		if len(got) > maxInstanceDirLen {
+			t.Fatalf("folder %q exceeds the %d cap", got, maxInstanceDirLen)
+		}
+		for _, leak := range []string{"hello", "hidden", "final", "rm", "reboot", "whoami"} {
+			if strings.Contains(got, leak) {
+				t.Fatalf("folder %q leaks the display name %q", got, leak)
+			}
 		}
 	}
 	for _, rejected := range []string{"", "a/b", "a\\b", ".", "..", "tab\tname"} {
@@ -132,15 +142,6 @@ func TestB1DeriveInstanceDirNameSanitizesCollidesAndBounds(t *testing.T) {
 			t.Fatalf("DeriveInstanceDirName accepted the name %q", rejected)
 		}
 	}
-
-	long, err := DeriveInstanceDirName("1.20.1", "fabric", strings.Repeat("x", 80), func(string) bool { return false })
-	if err != nil {
-		t.Fatalf("long name: %v", err)
-	}
-	if len(long) > maxInstanceDirLen {
-		t.Fatalf("folder %q is %d characters, over the %d cap", long, len(long), maxInstanceDirLen)
-	}
-
 	seen := map[string]bool{}
 	used := func(name string) bool { return seen[name] }
 	for i := 0; i < 120; i++ {

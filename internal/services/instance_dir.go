@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -35,7 +34,6 @@ const (
 	// lengths; the directory cap keeps <root>/<dir>/versions/<id>/<id>.jar
 	// inside the Windows MAX_PATH budget even for a deep launcher install.
 	maxInstanceName   = 80
-	maxInstanceSlug   = 48
 	maxInstanceDirLen = 96
 	// maxWindowsPath is the classic Windows path budget; the effective limit
 	// with \\?\ long-path support is far larger, so this only guards against
@@ -95,107 +93,31 @@ func normalizeLoaderKind(loader string) string {
 	return ""
 }
 
-// instanceDigest is the stable identity of (version, loader, name). Two
-// requests with the same inputs derive the same base name, which is what makes
-// the scheme predictable and re-entrant.
-func instanceDigest(mcVersion, loader, name string) string {
-	sum := sha256.Sum256([]byte(mcVersion + "\x00" + loader + "\x00" + name))
-	return hex.EncodeToString(sum[:])
-}
-
-// instanceSlug projects the display name onto ASCII path characters. Anything
-// else (spaces, punctuation, non-ASCII scripts) becomes a separator, so a
-// folder name never carries shell-meaningful or platform-unsafe bytes.
-func instanceSlug(mcVersion, loader, name string) string {
-	var b strings.Builder
-	b.WriteString(mcVersion)
-	b.WriteByte('-')
-	b.WriteString(loader)
-	b.WriteByte('-')
-	b.WriteString(name)
-	slug := make([]rune, 0, b.Len())
-	for _, r := range strings.ToLower(b.String()) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_':
-			slug = append(slug, r)
-		default:
-			slug = append(slug, '-')
-		}
-	}
-	out := strings.Trim(string(slug), "-.")
-	for strings.Contains(out, "--") {
-		out = strings.ReplaceAll(out, "--", "-")
-	}
-	out = collapseDotRuns(out)
-	if len(out) > maxInstanceSlug {
-		out = collapseDotRuns(out[:maxInstanceSlug])
-	}
-	if out == "" {
-		out = "instance"
-	}
-	return out
-}
-
-// collapseDotRuns removes the dot sequences Windows path parsing dislikes: a run
-// of two or more dots and any leading/trailing dot or separator. Single dots
-// (as in a Minecraft version) survive.
-func collapseDotRuns(name string) string {
-	out := dotRun.ReplaceAllString(name, "-")
-	for strings.Contains(out, "--") {
-		out = strings.ReplaceAll(out, "--", "-")
-	}
-	return strings.Trim(out, "-.")
-}
-
 // DeriveInstanceDirName returns the folder base name for a new instance under
-// the instances root. `taken` reports names that are already used (on disk or
-// registered); the caller supplies a Windows-aware implementation, so the same
-// function behaves correctly on both platforms. Uniqueness is guaranteed by
-// appending -2, -3, ... and finally a random token, so identical names and
-// versions still produce two distinct roots.
+// the instances root. The name is display-only: the folder is always
+// `instance-<opaque-id>` derived from a random token, so no user text ever
+// reaches a path (knowledge/0012 §6.1). `taken` reports names that are already
+// used (on disk or registered) and the caller supplies a Windows-aware
+// implementation, so identical names and versions always produce two distinct,
+// case-safe roots.
 func DeriveInstanceDirName(mcVersion, loader, name string, taken func(string) bool) (string, error) {
 	if !packVersion.MatchString(strings.TrimSpace(mcVersion)) {
 		return "", fmt.Errorf("invalid Minecraft version %q", mcVersion)
 	}
-	kind := normalizeLoaderKind(loader)
-	if kind == "" {
+	if kind := normalizeLoaderKind(loader); kind == "" {
 		return "", fmt.Errorf("unsupported loader %q", loader)
 	}
-	clean, err := InstanceName(name)
-	if err != nil {
+	if _, err := InstanceName(name); err != nil {
 		return "", err
 	}
-	digest := instanceDigest(mcVersion, kind, clean)
-	base := instanceDirPrefix + instanceSlug(mcVersion, kind, clean) + "-" + digest[:10]
-	if len(base) > maxInstanceDirLen {
-		room := maxInstanceDirLen - len(instanceDirPrefix) - len(digest[:10]) - 1
-		if room < 1 {
-			room = 1
-		}
-		slug := instanceSlug(mcVersion, kind, name)
-		if len(slug) > room {
-			slug = strings.Trim(slug[:room], "-.")
-		}
-		if slug == "" {
-			slug = "instance"
-		}
-		base = instanceDirPrefix + slug + "-" + digest[:10]
-	}
-	candidate := base
-	for i := 2; i <= 100; i++ {
-		if taken == nil || !taken(candidate) {
-			return candidate, nil
-		}
-		candidate = base + "-" + strconv.Itoa(i)
-	}
-	// A saturated numeric suffix space falls back to random tokens, which the
-	// loop still verifies against `taken`.
-	for attempt := 0; attempt < 16; attempt++ {
-		candidate = base + "-" + newToken()
+	for i := 0; i < 16; i++ {
+		candidate := instanceDirPrefix + newToken()
 		if taken == nil || !taken(candidate) {
 			return candidate, nil
 		}
 	}
+	// The token space never realistically saturates; fail loudly rather than
+	// publish a colliding root.
 	return "", errors.New("could not allocate an instance folder name")
 }
 
