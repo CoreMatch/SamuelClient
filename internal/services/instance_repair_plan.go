@@ -112,7 +112,7 @@ func readVersionRecipeOnDisk(gameDir, versionID string) (*BMCLVersionJSON, error
 	return (&LauncherService{}).InstanceRecipe(gameDir, versionID)
 }
 
-func (b *BMCLAPIService) instanceExpectations(ctx context.Context, versionID string, recipe *BMCLVersionJSON) ([]repairExpectation, []string) {
+func (b *BMCLAPIService) instanceExpectations(ctx context.Context, jarID string, recipe *BMCLVersionJSON) ([]repairExpectation, []string) {
 	libs := make([]BMCLLibrary, len(recipe.Libraries))
 	copy(libs, recipe.Libraries)
 	b.fillMavenURLs(libs)
@@ -123,7 +123,7 @@ func (b *BMCLAPIService) instanceExpectations(ctx context.Context, versionID str
 	// --- client jar -------------------------------------------------------
 	if client, ok := recipe.Downloads["client"]; ok && client.URL != "" {
 		exps = append(exps, repairExpectation{
-			rel:      fmt.Sprintf("versions/%s/%s.jar", versionID, versionID),
+			rel:      fmt.Sprintf("versions/%s/%s.jar", jarID, jarID),
 			category: RepairCatJar,
 			size:     client.Size,
 			sha1:     client.SHA1,
@@ -159,7 +159,7 @@ func (b *BMCLAPIService) instanceExpectations(ctx context.Context, versionID str
 	// comparable object is the extracted directory itself.
 	if b.nativesNeeded(libs) {
 		exps = append(exps, repairExpectation{
-			rel: fmt.Sprintf("versions/%s/natives", versionID), category: RepairCatNative,
+			rel: fmt.Sprintf("versions/%s/natives", jarID), category: RepairCatNative,
 		})
 	}
 
@@ -211,13 +211,35 @@ func (b *BMCLAPIService) PlanInstanceRepair(ctx context.Context, gameDir, versio
 	if err != nil {
 		return nil, err
 	}
-	exps, notes := b.instanceExpectations(ctx, versionID, recipe)
+	exps, notes := b.instanceExpectations(ctx, recipeJarVersionID(versionID, recipe), recipe)
 	plan := &RepairPlan{GameDir: gameDir, VersionID: versionID, Notes: notes,
 		Items: make([]RepairItem, 0, len(exps))}
 	for _, exp := range exps {
 		plan.add(classifyArtifact(gameDir, exp))
 	}
 	return plan, nil
+}
+
+// MergeManagedPack folds the managed-pack half into the recipe half so one list
+// drives both the repair verdict and the repair run. A path the recipe can already
+// judge keeps the recipe verdict: the version manifest pins its hash while the pack
+// inventory only records that the file was installed.
+func (p *RepairPlan) MergeManagedPack(pack PackPlan) {
+	if !pack.Managed {
+		return
+	}
+	p.ManagedPack = true
+	p.Notes = append(p.Notes, pack.Notes...)
+	seen := make(map[string]struct{}, len(p.Items))
+	for _, item := range p.Items {
+		seen[item.RelPath] = struct{}{}
+	}
+	for _, item := range pack.Items {
+		if _, ok := seen[item.RelPath]; ok {
+			continue
+		}
+		p.add(item)
+	}
 }
 
 func (p *RepairPlan) add(item RepairItem) {
@@ -245,6 +267,17 @@ func (p *RepairPlan) add(item RepairItem) {
 			p.Counts.Unrestorable++
 		}
 	}
+}
+
+// recipeJarVersionID names the version whose client jar and natives directory the
+// recipe actually refers to. BuildLaunchCommand resolves both under the inherited
+// parent for a loader or modpack profile, so a repair that expected them under the
+// profile id would declare an intact instance broken and fetch a duplicate jar.
+func recipeJarVersionID(versionID string, recipe *BMCLVersionJSON) string {
+	if recipe.InheritsFrom != "" {
+		return recipe.InheritsFrom
+	}
+	return versionID
 }
 
 func classifyArtifact(root string, exp repairExpectation) RepairItem {

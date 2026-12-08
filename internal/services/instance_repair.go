@@ -150,9 +150,9 @@ func (b *BMCLAPIService) repairPlan(ctx context.Context, gameDir, versionID stri
 		})
 	}
 
-	report.Failures = append(report.Failures, b.repairJar(ctx, gameDir, versionID, recipe, progress)...)
+	report.Failures = append(report.Failures, b.repairJar(ctx, gameDir, recipeJarVersionID(versionID, recipe), recipe, progress)...)
 	report.Failures = append(report.Failures, b.repairLibraries(ctx, gameDir, libs, progress)...)
-	report.Failures = append(report.Failures, b.repairNatives(ctx, gameDir, versionID, libs, progress)...)
+	report.Failures = append(report.Failures, b.repairNatives(ctx, gameDir, recipeJarVersionID(versionID, recipe), libs, progress)...)
 	report.Failures = append(report.Failures, b.repairAssets(ctx, gameDir, recipe, progress)...)
 
 	for _, exp := range actionable {
@@ -182,13 +182,14 @@ func (b *BMCLAPIService) repairPlan(ctx context.Context, gameDir, versionID stri
 }
 
 // repairJar refetches the client jar when the recipe's hash says it is wrong or
-// absent.
-func (b *BMCLAPIService) repairJar(ctx context.Context, gameDir, versionID string, recipe *BMCLVersionJSON, progress PackProgress) []string {
+// absent. jarID is the version whose jar the recipe refers to, which is the
+// inherited parent for a loader or modpack profile.
+func (b *BMCLAPIService) repairJar(ctx context.Context, gameDir, jarID string, recipe *BMCLVersionJSON, progress PackProgress) []string {
 	client, ok := recipe.Downloads["client"]
 	if !ok || client.URL == "" {
 		return nil
 	}
-	rel := fmt.Sprintf("versions/%s/%s.jar", versionID, versionID)
+	rel := fmt.Sprintf("versions/%s/%s.jar", jarID, jarID)
 	exp := repairExpectation{rel: rel, category: RepairCatJar, size: client.Size, sha1: client.SHA1}
 	if !needsRepair(classifyArtifact(gameDir, exp).Action) {
 		return nil
@@ -197,7 +198,7 @@ func (b *BMCLAPIService) repairJar(ctx context.Context, gameDir, versionID strin
 	if err != nil {
 		return []string{err.Error()}
 	}
-	artifact := BMCLArtifact{Path: fmt.Sprintf("%s/%s/%s.jar", versionID, versionID, versionID),
+	artifact := BMCLArtifact{Path: fmt.Sprintf("%s/%s/%s.jar", jarID, jarID, jarID),
 		URL: client.URL, SHA1: client.SHA1, Size: client.Size}
 	resp := b.DownloadFileVerified(ctx, b.rewriteGameURL(client.URL), abs, artifact, func(downloaded, total int64) {
 		if progress != nil {
