@@ -41,6 +41,14 @@ type App struct {
 	installMu      sync.Mutex
 	installCancels map[string]*installCancel
 
+	// In-session download centre (spec 0012 §7 E1.1): one record per network
+	// task started since launch, keyed by task id, with taskOrder preserving
+	// the order they were started. Nothing here is persisted; a restart clears
+	// the list because the transfers died with the process.
+	taskMu    sync.Mutex
+	tasks     map[string]*downloadTask
+	taskOrder []string
+
 	updateMu            sync.Mutex
 	updateStatus        UpdateStatus
 	updateCandidate     *updater.Update

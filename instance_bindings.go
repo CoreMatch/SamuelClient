@@ -20,13 +20,22 @@ func (a *App) CreateInstance(taskID, name, versionID, loader, loaderVersion stri
 	if taskID == "" {
 		taskID = "instance-" + newClientToken()
 	}
-	ctx, entry := a.beginInstall(taskID)
+	ctx, entry, busy := a.beginInstall(taskID)
+	if busy {
+		return busyResponse(taskID)
+	}
 	defer a.finishInstall(taskID, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: taskID, Kind: taskKindInstanceCreate, VersionID: versionID,
+		Name:   name,
+		Params: map[string]string{"instance": name, "version": versionID, "loader": loader, "loader_version": loaderVersion},
+		Retry:  func() *models.ApiResponse { return a.CreateInstance(taskID, name, versionID, loader, loaderVersion) },
+	})
 	progress, log := a.instanceProgress(taskID)
 	result, err := services.CreateInstance(ctx, services.InstanceCreateRequest{
 		Name: name, MCVersion: versionID, Loader: loader, LoaderVersion: loaderVersion,
 	}, a.downloadService(), a.modpackJavaResolver(""), a.registerInstanceDir(), progress, log)
-	return instanceResponse(result, err)
+	return a.installResult(ctx, taskID, instanceResponse(result, err))
 }
 
 // CopyInstance duplicates an instance's launch identity into a new isolated
@@ -36,19 +45,28 @@ func (a *App) CopyInstance(taskID string, req services.InstanceCopyRequest) *mod
 	if taskID == "" {
 		taskID = "instance-" + newClientToken()
 	}
-	ctx, entry := a.beginInstall(taskID)
+	ctx, entry, busy := a.beginInstall(taskID)
+	if busy {
+		return busyResponse(taskID)
+	}
 	defer a.finishInstall(taskID, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: taskID, Kind: taskKindInstanceCopy, VersionID: req.VersionID,
+		Name: req.Name, GameDir: req.SourceDir,
+		Params: map[string]string{"instance": req.Name, "source": req.SourceDir, "version": req.VersionID},
+		Retry:  func() *models.ApiResponse { return a.CopyInstance(taskID, req) },
+	})
 	progress, log := a.instanceProgress(taskID)
 	result, err := services.CopyInstance(ctx, req, a.downloadService(), a.registerInstanceDir(), progress, log)
-	return instanceResponse(result, err)
+	return a.installResult(ctx, taskID, instanceResponse(result, err))
 }
 
-// instanceProgress wires the stages a copy/install emits to the frontend events.
+// instanceProgress wires the stages a copy/install emits to the download centre
+// record and the frontend events.
 func (a *App) instanceProgress(taskID string) (services.PackProgress, func(string, string)) {
+	report := a.taskProgress(taskID)
 	progress := func(stage, name string, downloaded, total int64) {
-		a.emit("download:progress", map[string]any{
-			"version_id": taskID, "stage": stage, "name": name, "downloaded": downloaded, "total": total,
-		})
+		report(stage, name, downloaded, total)
 	}
 	log := func(source, line string) {
 		a.emit("launcher:log", map[string]any{"source": source, "line": line})

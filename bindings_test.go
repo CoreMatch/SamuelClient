@@ -149,7 +149,10 @@ func TestCancelInstall(t *testing.T) {
 	}
 
 	// A registered install is cancelled and its context done.
-	ctx, entry := app.beginInstall("1.99")
+	ctx, entry, busy := app.beginInstall("1.99")
+	if busy {
+		t.Fatalf("first beginInstall must not report busy")
+	}
 	res = app.CancelInstall("1.99")
 	if !res.Success {
 		t.Fatalf("CancelInstall of a running id must succeed, got %q", res.Error)

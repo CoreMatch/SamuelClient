@@ -18,11 +18,18 @@ package main
 //     For the game process, emission starts after LaunchGame returns success
 //     and ends when the process exits.
 //   - "download:progress" — progress while DownloadVersion installs a
-//     version. Payload: {"version_id": string, "stage": "jar"|"library"|
-//     "native"|"asset"|"loader"|"java-download"|"java-extract"|
+//     version. Payload: {"task_id": string, "version_id": string, "attempt":
+//     number, "stage": "started"|"jar"|"library"|"native"|"asset"|"loader"|
+//     "java-download"|"java-extract"|"cancelling"|
 //     "completed"|"failed"|"cancelled", "name": string,
-//     "downloaded": number, "total": number, "error"?: string}. The "loader" stage is emitted
-//     by InstallFabricLoader/InstallForgeLoader; total>0 means a real byte
+//     "downloaded": number, "total": number, "error"?: string}. task_id and
+//     version_id carry the same value: the key the task was started under (a
+//     Minecraft version id, a loader id, "java-<major>", an instance or modpack
+//     task id), which is also what CancelInstall accepts. attempt counts task
+//     starts, so a retry keeps the download-centre row and raises it instead of
+//     starting a second one. Exactly one terminal event closes an attempt and
+//     "started" opens it; "cancelling" marks the interrupt request itself.
+//     The "loader" stage is emitted by InstallFabricLoader/InstallForgeLoader; total>0 means a real byte
 //     percentage is available, total<=0 means an indeterminate stage.
 //     downloaded/total are cumulative within a stage: downloaded grows toward
 //     the stage total as each artifact completes and only equals it when the
@@ -94,23 +101,34 @@ func retryInstall(ctx context.Context, run func() *models.ApiResponse) *models.A
 	return result
 }
 
-// beginInstall registers a cancellable context for the install identified by
-// versionID and returns both. Starting an install for an id that is already in
-// flight cancels the previous run (only one tracked install per version id).
-// The caller must defer finishInstall(versionID, entry).
-func (a *App) beginInstall(versionID string) (context.Context, *installCancel) {
+// beginInstall registers a cancellable, receipt-collecting install context for
+// versionID and reports whether that key is already downloading.
+//
+// A second request for the same key is refused instead of cancelling the run in
+// flight (spec 0012 §7 E1.1): an install dialog only knows about its own
+// promise, so an accidental double start used to destroy work the user could not
+// see from the new dialog.
+// The caller defers finishInstall(versionID, entry) only when busy is false.
+func (a *App) beginInstall(versionID string) (context.Context, *installCancel, bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	entry := &installCancel{cancel: cancel}
 	a.installMu.Lock()
 	if a.installCancels == nil {
 		a.installCancels = map[string]*installCancel{}
 	}
-	if prev, ok := a.installCancels[versionID]; ok {
-		prev.cancel()
+	if _, running := a.installCancels[versionID]; running {
+		a.installMu.Unlock()
+		cancel()
+		return ctx, entry, true
 	}
 	a.installCancels[versionID] = entry
 	a.installMu.Unlock()
-	return ctx, entry
+	// Per-file receipts (E1.2) ride on the context so the download primitives
+	// can report what they decided about each artifact without every service
+	// method growing another callback parameter.
+	return services.WithArtifactReceipts(ctx, func(r services.ArtifactReceipt) {
+		a.addReceipt(versionID, r)
+	}), entry, false
 }
 
 // finishInstall cancels and unregisters the install entry. It only deletes the
@@ -125,8 +143,9 @@ func (a *App) finishInstall(versionID string, entry *installCancel) {
 	a.installMu.Unlock()
 }
 
-// CancelInstall aborts the in-flight download/install registered under
-// versionID (PENDING-DECISIONS #10). Idempotent: cancelling an id with no
+// CancelInstall aborts the in-flight download/install registered under the id
+// (PENDING-DECISIONS #10), which the frontend knows either as a download task id
+// or as the version id that task installs. Idempotent: cancelling an id with no
 // running install succeeds without side effects. The cancelled install returns
 // from its own binding with an "install cancelled" error and runs its normal
 // failure cleanup, so a retry stays safe.
@@ -134,21 +153,43 @@ func (a *App) CancelInstall(versionID string) *models.ApiResponse {
 	if versionID == "" {
 		return &models.ApiResponse{Success: false, Error: "version_id is required"}
 	}
+	key := a.cancelKeyFor(versionID)
 	a.installMu.Lock()
-	entry, ok := a.installCancels[versionID]
+	entry, ok := a.installCancels[key]
 	a.installMu.Unlock()
 	if !ok {
 		return &models.ApiResponse{Success: true, Data: map[string]interface{}{"cancelled": false}}
 	}
+	// Announce the interruption before pulling the context so the download
+	// centre can show "cancelling" while the running stage unwinds; the terminal
+	// cancelled event follows from the binding itself.
+	a.markCancelling(key)
 	entry.cancel()
 	return &models.ApiResponse{Success: true, Data: map[string]interface{}{"cancelled": true}}
 }
 
+// cancelKeyFor maps a version id to the task key that installs it, so cancelling
+// by either name reaches the same transfer. An unknown id is returned unchanged.
+func (a *App) cancelKeyFor(versionID string) string {
+	a.taskMu.Lock()
+	defer a.taskMu.Unlock()
+	if _, ok := a.tasks[versionID]; ok {
+		return versionID
+	}
+	for _, id := range a.taskOrder {
+		if task, ok := a.tasks[id]; ok && task.VersionID == versionID &&
+			(task.Status == taskStatusRunning || task.Status == taskStatusCancelling) {
+			return id
+		}
+	}
+	return versionID
+}
+
 // installResult normalizes a service result after a cancellable install and
-// emits a terminal progress event for the app-wide task queue.
+// emits a terminal progress event for the app-wide task queue, recording the
+// outcome on the tracked task so the download centre list survives a page change.
 func (a *App) installResult(ctx context.Context, versionID string, result *models.ApiResponse) *models.ApiResponse {
 	payload := map[string]interface{}{
-		"version_id": versionID,
 		"stage":      "completed",
 		"name":       "",
 		"downloaded": int64(0),
@@ -156,7 +197,8 @@ func (a *App) installResult(ctx context.Context, versionID string, result *model
 	}
 	if ctx.Err() != nil {
 		payload["stage"] = "cancelled"
-		a.emit("download:progress", payload)
+		a.finishTask(versionID, taskStatusCancelled, "")
+		a.emit("download:progress", a.downloadPayload(versionID, payload))
 		return &models.ApiResponse{Success: false, Error: services.ErrInstallCancelled.Error()}
 	}
 	if result == nil {
@@ -165,8 +207,11 @@ func (a *App) installResult(ctx context.Context, versionID string, result *model
 	if !result.Success {
 		payload["stage"] = "failed"
 		payload["error"] = result.Error
+		a.finishTask(versionID, taskStatusFailed, result.Error)
+	} else {
+		a.finishTask(versionID, taskStatusCompleted, "")
 	}
-	a.emit("download:progress", payload)
+	a.emit("download:progress", a.downloadPayload(versionID, payload))
 	return result
 }
 
@@ -700,18 +745,21 @@ func (a *App) DownloadVersion(versionID, gameDir string) *models.ApiResponse {
 		gameDir = a.launcherService.ResolveGameDir()
 	}
 
-	ctx, entry := a.beginInstall(versionID)
-	defer a.finishInstall(versionID, entry)
-
-	progress := func(stage, name string, downloaded, total int64) {
-		a.emit("download:progress", map[string]interface{}{
-			"version_id": versionID,
-			"stage":      stage,
-			"name":       name,
-			"downloaded": downloaded,
-			"total":      total,
-		})
+	ctx, entry, busy := a.beginInstall(versionID)
+	if busy {
+		return busyResponse(versionID)
 	}
+	defer a.finishInstall(versionID, entry)
+	// Only an accepted request may touch the download-centre row: a refused
+	// second start must leave the first task's stage and counters untouched.
+	a.trackTask(downloadTaskSpec{
+		ID: versionID, Kind: taskKindVersion, VersionID: versionID,
+		Name: "Minecraft " + versionID, GameDir: gameDir,
+		Params: map[string]string{"version": versionID, "game_dir": gameDir},
+		Retry:  func() *models.ApiResponse { return a.DownloadVersion(versionID, gameDir) },
+	})
+
+	progress := a.taskProgress(versionID)
 
 	service := a.downloadService()
 	return a.installResult(ctx, versionID, retryInstall(ctx, func() *models.ApiResponse {
@@ -736,18 +784,19 @@ func (a *App) InstallFabricLoader(mcVersion, loaderVersion, gameDir string) *mod
 	}
 
 	versionID := fmt.Sprintf("fabric-loader-%s-%s", loaderVersion, mcVersion)
-	ctx, entry := a.beginInstall(versionID)
-	defer a.finishInstall(versionID, entry)
-
-	progress := func(stage, name string, downloaded, total int64) {
-		a.emit("download:progress", map[string]interface{}{
-			"version_id": versionID,
-			"stage":      stage,
-			"name":       name,
-			"downloaded": downloaded,
-			"total":      total,
-		})
+	ctx, entry, busy := a.beginInstall(versionID)
+	if busy {
+		return busyResponse(versionID)
 	}
+	defer a.finishInstall(versionID, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: versionID, Kind: taskKindLoader, VersionID: versionID,
+		Name: "Fabric " + loaderVersion + " · " + mcVersion, GameDir: gameDir,
+		Params: map[string]string{"minecraft": mcVersion, "loader": loaderVersion, "game_dir": gameDir},
+		Retry:  func() *models.ApiResponse { return a.InstallFabricLoader(mcVersion, loaderVersion, gameDir) },
+	})
+
+	progress := a.taskProgress(versionID)
 
 	service := a.downloadService()
 	return a.installResult(ctx, versionID, retryInstall(ctx, func() *models.ApiResponse {
@@ -771,18 +820,19 @@ func (a *App) InstallForgeLoader(mcVersion, forgeVersion, gameDir string) *model
 	}
 
 	versionID := mcVersion + "-forge-" + forgeVersion
-	ctx, entry := a.beginInstall(versionID)
-	defer a.finishInstall(versionID, entry)
-
-	progress := func(stage, name string, downloaded, total int64) {
-		a.emit("download:progress", map[string]interface{}{
-			"version_id": versionID,
-			"stage":      stage,
-			"name":       name,
-			"downloaded": downloaded,
-			"total":      total,
-		})
+	ctx, entry, busy := a.beginInstall(versionID)
+	if busy {
+		return busyResponse(versionID)
 	}
+	defer a.finishInstall(versionID, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: versionID, Kind: taskKindLoader, VersionID: versionID,
+		Name: "Forge " + forgeVersion + " · " + mcVersion, GameDir: gameDir,
+		Params: map[string]string{"minecraft": mcVersion, "loader": forgeVersion, "game_dir": gameDir},
+		Retry:  func() *models.ApiResponse { return a.InstallForgeLoader(mcVersion, forgeVersion, gameDir) },
+	})
+
+	progress := a.taskProgress(versionID)
 	logCallback := func(source, line string) {
 		a.emit("launcher:log", map[string]interface{}{
 			"source": source,
@@ -1225,18 +1275,23 @@ func (a *App) GetDefaultJavaRuntimePath(major int) *models.ApiResponse {
 // InstallJavaRuntime downloads, extracts, and registers an Eclipse Temurin JRE.
 func (a *App) InstallJavaRuntime(major int, destination string) *models.ApiResponse {
 	versionID := fmt.Sprintf("java-%d", major)
-	ctx, entry := a.beginInstall(versionID)
+	ctx, entry, busy := a.beginInstall(versionID)
+	if busy {
+		return busyResponse(versionID)
+	}
 	defer a.finishInstall(versionID, entry)
+	a.trackTask(downloadTaskSpec{
+		ID: versionID, Kind: taskKindJava, VersionID: versionID,
+		Name:    fmt.Sprintf("Temurin Java %d", major),
+		GameDir: destination,
+		Params:  map[string]string{"java": fmt.Sprintf("%d", major), "destination": destination},
+		Retry:   func() *models.ApiResponse { return a.InstallJavaRuntime(major, destination) },
+	})
 
 	installer := services.NewJavaRuntimeInstaller()
+	report := a.taskProgress(versionID)
 	progress := func(stage string, downloaded, total int64) {
-		a.emit("download:progress", map[string]interface{}{
-			"version_id": versionID,
-			"stage":      stage,
-			"name":       fmt.Sprintf("Temurin Java %d", major),
-			"downloaded": downloaded,
-			"total":      total,
-		})
+		report(stage, fmt.Sprintf("Temurin Java %d", major), downloaded, total)
 	}
 	var installed *services.JavaRuntimeInstall
 	var err error
