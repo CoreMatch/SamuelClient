@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	_ = database.Close()
+	cleanupFakeJava()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
