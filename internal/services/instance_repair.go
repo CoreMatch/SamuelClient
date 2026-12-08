@@ -197,7 +197,10 @@ func (b *BMCLAPIService) repairJar(ctx context.Context, gameDir, jarID string, r
 		return nil
 	}
 	rel := fmt.Sprintf("versions/%s/%s.jar", jarID, jarID)
-	exp := repairExpectation{rel: rel, category: RepairCatJar, size: client.Size, sha1: client.SHA1}
+	// The source is part of the expectation: without it an absent jar is classified
+	// "the recipe gives no source" and skipped instead of refilled.
+	exp := repairExpectation{rel: rel, category: RepairCatJar, size: client.Size,
+		sha1: client.SHA1, url: b.rewriteGameURL(client.URL)}
 	if !needsRepair(classifyArtifact(gameDir, exp).Action) {
 		return nil
 	}
