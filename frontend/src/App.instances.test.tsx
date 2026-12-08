@@ -73,6 +73,8 @@ vi.mock('../wailsjs/go/main/App', () => ({
   CancelInstall: vi.fn(async () => ({ success: true })),
   GetDownloadTasks: vi.fn(async () => ({ success: true, data: [] })),
   RetryDownload: vi.fn(async () => ({ success: true })),
+  GetLaunchDiagnostics: vi.fn(async () => ({ success: true, data: [] })),
+  CopyLaunchSummary: vi.fn(async () => ({ success: false, error: 'no diagnostic for that launch' })),
   GetUpdateStatus: vi.fn(async () => ({
     success: true,
     data: { state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false, downloaded: 0, total: 0, error: '' },

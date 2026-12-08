@@ -16,7 +16,7 @@ import { t } from './i18n';
 import type { StoredAccount } from './accountStorage';
 
 vi.mock('../wailsjs/go/main/App', () => ({
-  LaunchGame: vi.fn(async () => ({ success: true, data: { pid: 4242 } })),
+  LaunchGame: vi.fn(async () => ({ success: true, data: { pid: 4242, launch_id: 'a1b2c3d4e5f60718' } })),
   GetJavaInstallations: vi.fn(),
   GetLauncherConfig: vi.fn(),
 }));
@@ -73,7 +73,9 @@ describe('launchInstance (A1)', () => {
 
   it('reports the pid of a started game', async () => {
     const outcome = await launchInstance(row('1.20.4', '/games/root-a'), account, { javaPath: '/jdk/bin/java' });
-    expect(outcome).toEqual({ status: 'launched', pid: 4242 });
+    // The launch id is what ties this request to its launcher:diagnostics
+    // records, so the shared path has to carry it out of the binding (F).
+    expect(outcome).toEqual({ status: 'launched', pid: 4242, launchId: 'a1b2c3d4e5f60718' });
     expect(vi.mocked(LaunchGame)).toHaveBeenCalledWith(expect.objectContaining({ game_dir: '/games/root-a' }));
   });
 

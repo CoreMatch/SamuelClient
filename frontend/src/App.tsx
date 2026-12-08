@@ -19,6 +19,14 @@ import { t, initLocale, translateError } from './i18n';
 import type { I18nKey } from './i18n';
 import { launchInstance, loadLaunchContext, sessionGap } from './launch';
 import type { InstanceRow } from './instanceLibrary';
+import {
+  latestLaunchDiagnostic,
+  mergeLaunchDiagnostic,
+  mergeLaunchDiagnostics,
+  parseLaunchDiagnostics,
+  pickLaunchDiagnostic,
+} from './launchDiagnostics';
+import type { LaunchDiagnostic } from './launchDiagnostics';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Callout } from './ui/callout';
@@ -37,6 +45,7 @@ import {
   CancelInstall,
   GetDownloadTasks,
   RetryDownload,
+  GetLaunchDiagnostics,
 } from '../wailsjs/go/main/App';
 import { EventsOn, EventsOff } from '../wailsjs/runtime/runtime';
 
@@ -89,6 +98,11 @@ export default function App() {
   const launchPending = useRef(false);
   const [showLogin, setShowLogin] = useState(false);
   const [downloadTasks, setDownloadTasks] = useState<DownloadTask[]>([]);
+  // Launch diagnostics (spec 0012 §8) live here, not in a view: the card must
+  // still show the same summary after the player switches sidebar pages, and the
+  // records are attributed by launch id so two attempts never cross-talk.
+  const [launchDiagnostics, setLaunchDiagnostics] = useState<LaunchDiagnostic[]>([]);
+  const [lastLaunchId, setLastLaunchId] = useState('');
 
   // Match handoff state (INTEROP-SPEC): pending payload, readable
   // degradation notice, join progress and failure text.
@@ -135,6 +149,23 @@ export default function App() {
         }
       })
       .catch(() => {});
+  }, []);
+
+  // Launch diagnostics (spec 0012 §8): the session diary is re-read on mount so
+  // a reload keeps the last attempt, and every launcher:diagnostics event is
+  // folded in by launch_id. Two rapid launches therefore stay distinguishable
+  // even when their events interleave.
+  useEffect(() => {
+    GetLaunchDiagnostics()
+      .then(result => {
+        if (!result.success) return;
+        const records = parseLaunchDiagnostics(result.data);
+        if (records.length > 0) setLaunchDiagnostics(current => mergeLaunchDiagnostics(current, records));
+      })
+      .catch(() => {});
+    return EventsOn('launcher:diagnostics', (payload: unknown) => {
+      setLaunchDiagnostics(current => mergeLaunchDiagnostic(current, payload));
+    });
   }, []);
 
   // Keep the queue listener in the app shell so it remains mounted while
@@ -365,6 +396,10 @@ export default function App() {
     setLaunchingRowKey(row.key);
     try {
       const outcome = await launchInstance(row, currentAccount, await loadLaunchContext());
+      // Remember which attempt this click produced, so the card reports on it.
+      // A request that failed before a process existed has no id; the newest
+      // record of the session is then the right thing to show.
+      setLastLaunchId(outcome.status === 'launched' ? outcome.launchId : '');
       return outcome.status === 'launched';
     } finally {
       rowLaunchPending.current = false;
@@ -421,6 +456,7 @@ export default function App() {
             onFocusHandled={() => setFocusRowKey('')}
             onCreateInstance={() => setSelectedView('versions')}
             onAddGameFolder={handleOpenSettings}
+            diagnostic={pickLaunchDiagnostic(launchDiagnostics, lastLaunchId) ?? latestLaunchDiagnostic(launchDiagnostics)}
           />
         );
       case 'home':

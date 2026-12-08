@@ -500,6 +500,28 @@ const en = {
   'handoff.launchFailed': 'Could not join the match: {error}',
   'handoff.noVersion':
     'No installed game version matches this match. Install one from the Versions page, then retry.',
+
+  // Launch diagnostics (spec 0012 §8): stage, exit code and an explicitly
+  // copied sanitized summary. The card never shows logs, tokens or full paths.
+  'diag.title': 'Launch diagnostic',
+  'diag.stage.preparing': 'Preparing',
+  'diag.stage.startFailed': 'Process failed to start',
+  'diag.stage.exited': 'Process exited',
+  'diag.stage.unknown': 'Unknown stage',
+  'diag.stageUnknownHint': 'The launcher could not classify this stage.',
+  'diag.exitCode': 'Exit code {code}',
+  'diag.exitNotStarted': 'No exit code: the game process never started',
+  'diag.exitSignal': 'Terminated by a signal',
+  'diag.exitUnknown': 'Exit code unavailable',
+  'diag.version': 'Version',
+  'diag.loader': 'Loader',
+  'diag.instance': 'Instance folder',
+  'diag.system': 'System',
+  'diag.reason': 'Detail',
+  'diag.launchId': 'Launch ID',
+  'diag.copy': 'Copy summary',
+  'diag.copied': 'Summary copied',
+  'diag.copyFailed': 'Could not copy the summary: {error}',
 } as const;
 
 // zh is constrained by Record<I18nKey, string>: a key missing from the Chinese
@@ -986,6 +1008,27 @@ const zh: Record<I18nKey, string> = {
   'handoff.requireVersion': '请安装 Minecraft {version} 以加入该 BedWars 对局。',
   'handoff.launchFailed': '无法加入对局：{error}',
   'handoff.noVersion': '没有与该对局匹配的已安装游戏版本，请先在版本页安装后重试。',
+
+  // 启动诊断（规格 0012 §8）：阶段、退出码与显式点击后才写入剪贴板的脱敏摘要。
+  'diag.title': '启动诊断',
+  'diag.stage.preparing': '准备中',
+  'diag.stage.startFailed': '启动进程失败',
+  'diag.stage.exited': '进程已退出',
+  'diag.stage.unknown': '未知阶段',
+  'diag.stageUnknownHint': '启动器无法判定该阶段。',
+  'diag.exitCode': '退出码 {code}',
+  'diag.exitNotStarted': '无退出码：游戏进程从未启动',
+  'diag.exitSignal': '被信号终止',
+  'diag.exitUnknown': '退出码不可用',
+  'diag.version': '版本',
+  'diag.loader': '加载器',
+  'diag.instance': '实例目录',
+  'diag.system': '系统',
+  'diag.reason': '详情',
+  'diag.launchId': '启动 ID',
+  'diag.copy': '复制摘要',
+  'diag.copied': '摘要已复制',
+  'diag.copyFailed': '无法复制摘要：{error}',
 };
 
 export type I18nKey = keyof typeof en;

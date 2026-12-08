@@ -24,6 +24,8 @@ vi.mock('../../wailsjs/go/main/App', () => ({
   // 补全文件 (spec 0012 §7) is driven entirely by these two bindings.
   GetInstanceRepairPlan: vi.fn(),
   RepairInstanceFiles: vi.fn(),
+  // The diagnostic card is App-driven here; only the copy binding is exercised.
+  CopyLaunchSummary: vi.fn(async () => ({ success: false, error: 'no diagnostic for that launch' })),
 }));
 // The copy dialog subscribes to download:progress, so the event bus is stubbed.
 vi.mock('../../wailsjs/runtime/runtime', () => ({
@@ -91,6 +93,8 @@ function renderLibrary(overrides: Partial<ComponentProps<typeof InstanceLibrary>
     onFocusHandled: vi.fn(),
     onCreateInstance: vi.fn(),
     onAddGameFolder: vi.fn(),
+    // The session diagnostic is App state; these row tests run without one.
+    diagnostic: null,
     ...overrides,
   };
   render(<InstanceLibrary {...props} />);

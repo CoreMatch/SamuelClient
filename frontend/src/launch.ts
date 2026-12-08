@@ -112,7 +112,9 @@ export function buildLaunchRequest(
 }
 
 export type LaunchOutcome =
-  | { status: 'launched'; pid: number | undefined }
+  // launchId correlates this request with the launcher:diagnostics records, which
+  // is the only way two adjacent attempts can be told apart (spec 0012 §8).
+  | { status: 'launched'; pid: number | undefined; launchId: string }
   | { status: 'failed'; error: string };
 
 // launchInstance builds the request and runs it. It never touches React state,
@@ -126,7 +128,13 @@ export async function launchInstance(
     const result = await LaunchGame(buildLaunchRequest(
       target, account, context.javaPath, context.settings ?? DEFAULT_LAUNCH_SETTINGS,
     ));
-    if (result.success) return { status: 'launched', pid: result.data?.pid as number | undefined };
+    if (result.success) {
+      return {
+        status: 'launched',
+        pid: result.data?.pid as number | undefined,
+        launchId: (result.data?.launch_id as string | undefined) ?? '',
+      };
+    }
     return { status: 'failed', error: result.error || t('play.launchFailed') };
   } catch {
     return { status: 'failed', error: t('play.launchFailed') };

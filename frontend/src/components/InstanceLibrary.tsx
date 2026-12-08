@@ -30,6 +30,8 @@ import { Dialog } from '../ui/dialog';
 import { TextField } from '../ui/field';
 import { Progress } from '../ui/progress';
 import { EmptyState, LoadingSkeleton } from './states';
+import LaunchDiagnosticsCard from './LaunchDiagnosticsCard';
+import type { LaunchDiagnostic } from '../launchDiagnostics';
 import {
   CancelInstall,
   CopyInstance,
@@ -56,6 +58,10 @@ export interface InstanceLibraryProps {
   onFocusHandled: () => void;
   onCreateInstance: () => void;
   onAddGameFolder: () => void;
+  // diagnostic is the most recent launch attempt of this session, kept in App so
+  // switching views cannot drop the summary the player is about to copy
+  // (spec 0012 §8).
+  diagnostic: LaunchDiagnostic | null;
 }
 
 const badgeLabel: Record<InstanceBadge, 'instances.badgeShared' | 'instances.badgeIsolated' | 'instances.badgePack'> = {
@@ -84,6 +90,7 @@ export default function InstanceLibrary({
   onFocusHandled,
   onCreateInstance,
   onAddGameFolder,
+  diagnostic,
 }: InstanceLibraryProps) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [diskVersions, setDiskVersions] = useState<DiskVersion[]>([]);
@@ -294,6 +301,7 @@ export default function InstanceLibrary({
       {actionError && (
         <Callout tone="danger">{actionError}</Callout>
       )}
+      <LaunchDiagnosticsCard diagnostic={diagnostic} />
       <div className="rounded-lg bg-panel">
         <ul className="space-y-0">
           {rows.map((row, index) => {
