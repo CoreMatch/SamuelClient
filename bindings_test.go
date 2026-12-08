@@ -798,7 +798,7 @@ func TestDownloadVersionBindingSuccess(t *testing.T) {
 		io.WriteString(w, `{
 			"id": "1.99",
 			"mainClass": "net.minecraft.client.main.Main",
-			"downloads": {"client": {"sha1": "c1", "size": 8, "url": "https://piston-data.mojang.com/v1/objects/c1/client.jar"}},
+			"downloads": {"client": {"sha1": "c1", "size": 9, "url": "https://piston-data.mojang.com/v1/objects/c1/client.jar"}},
 			"libraries": []
 		}`)
 	})

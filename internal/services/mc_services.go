@@ -640,73 +640,13 @@ func (b *BMCLAPIService) GetVersionJAR(versionJSON *BMCLVersionJSON) *models.Api
 // DownloadFile downloads a file with progress callback. The request is bound
 // to ctx so a cancelled install aborts the transfer mid-stream
 // (PENDING-DECISIONS #10); a cancelled download reports ErrInstallCancelled.
+//
+// The bytes land in an exclusive staging file beside destPath and only reach the
+// final name through an atomic rename once the length is right and the context
+// is still live, so a cancelled or truncated transfer leaves whatever was there
+// before untouched instead of replacing it with a truncated file (§7 E2.2).
 func (b *BMCLAPIService) DownloadFile(ctx context.Context, url, destPath string, expectedSize int64, progressCallback func(downloaded, total int64)) *models.ApiResponse {
-	// Create directory if not exists
-	dir := filepath.Dir(destPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("HTTP %d", resp.StatusCode)}
-	}
-
-	totalSize := expectedSize
-	if totalSize == 0 {
-		totalSize = resp.ContentLength
-	}
-
-	file, err := os.Create(destPath)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-	// A failed download must not leave a truncated file behind: callers such
-	// as DownloadLibraries/DownloadAssets treat an existing file as already
-	// downloaded and would skip it forever.
-	failed := true
-	defer func() {
-		file.Close()
-		if failed {
-			os.Remove(destPath)
-		}
-	}()
-
-	downloaded := int64(0)
-	buf := make([]byte, 32*1024)
-	reader := bufio.NewReader(resp.Body)
-
-	for {
-		n, err := reader.Read(buf)
-		if n > 0 {
-			file.Write(buf[:n])
-			downloaded += int64(n)
-			if progressCallback != nil {
-				progressCallback(downloaded, totalSize)
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
-		}
-	}
-
-	failed = false
-	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
-		"path": destPath,
-		"size": downloaded,
-	}}
+	return b.downloadToFile(ctx, url, destPath, fileVerify{size: expectedSize}, progressCallback)
 }
 
 // DownloadLibraries downloads all required libraries
@@ -832,24 +772,9 @@ func (b *BMCLAPIService) GetFabricInstaller(ctx context.Context, mcVersion, load
 	}
 
 	destPath := filepath.Join(targetDir, "fabric-loader-"+loaderVersion+".jar")
-	file, err := os.Create(destPath)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+	if _, err := writeVerifiedStream(ctx, resp.Body, resp.ContentLength, destPath, fileVerify{}, nil); err != nil {
+		return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
 	}
-	failed := true
-	defer func() {
-		file.Close()
-		if failed {
-			os.Remove(destPath)
-		}
-	}()
-
-	_, err = io.Copy(file, resp.Body)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	failed = false
 	return &models.ApiResponse{Success: true, Data: map[string]string{"path": destPath}}
 }
 
@@ -895,24 +820,9 @@ func (b *BMCLAPIService) DownloadForgeInstaller(ctx context.Context, mcVersion, 
 	}
 
 	destPath := filepath.Join(targetDir, "forge-installer-"+forgeVersion+".jar")
-	file, err := os.Create(destPath)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+	if _, err := writeVerifiedStream(ctx, resp.Body, resp.ContentLength, destPath, fileVerify{}, nil); err != nil {
+		return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
 	}
-	failed := true
-	defer func() {
-		file.Close()
-		if failed {
-			os.Remove(destPath)
-		}
-	}()
-
-	_, err = io.Copy(file, resp.Body)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	failed = false
 	return &models.ApiResponse{Success: true, Data: map[string]string{"path": destPath}}
 }
 
