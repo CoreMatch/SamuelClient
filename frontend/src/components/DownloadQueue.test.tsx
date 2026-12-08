@@ -84,6 +84,31 @@ describe('DownloadQueue', () => {
     expect(screen.queryByRole('button', { name: 'Retry Copy instance' })).toBeNull();
   });
 
+  it('shows a busy refusal in the player language instead of the Go sentence', () => {
+    render(
+      <DownloadQueue
+        tasks={[{
+          ...activeTask,
+          taskId: 'repair-1',
+          kind: 'repair',
+          name: 'Complete files: 1.20.4',
+          status: 'failed',
+          stage: 'failed',
+          percent: null,
+          error: 'a download for this target is already running',
+        }]}
+        onCancel={vi.fn()}
+        onRetry={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText('Complete files: Failed')).toBeTruthy();
+    expect(screen.getByText(/Another download is already running for this target/)).toBeTruthy();
+    // The Go sentence itself never reaches the player.
+    expect(screen.queryByText(/a download for this target is already running/)).toBeNull();
+  });
+
   it('offers a retry only once the attempt is over and known retryable', () => {
     const onRetry = vi.fn();
     const first = render(

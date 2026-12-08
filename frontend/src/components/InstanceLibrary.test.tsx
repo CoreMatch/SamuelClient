@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import InstanceLibrary from './InstanceLibrary';
 import {
   CancelInstall,
   CopyInstance,
+  GetInstanceRepairPlan,
   GetInstalledVersions,
   GetLastLaunchTimes,
   OpenGameDir,
+  RepairInstanceFiles,
 } from '../../wailsjs/go/main/App';
 import { versionKey } from '../types';
 import type { DiskVersion, InstalledVersion } from '../types';
@@ -19,6 +21,9 @@ vi.mock('../../wailsjs/go/main/App', () => ({
   // The copy flow (spec 0012 §6.2) is driven entirely by these two bindings.
   CopyInstance: vi.fn(),
   CancelInstall: vi.fn(),
+  // 补全文件 (spec 0012 §7) is driven entirely by these two bindings.
+  GetInstanceRepairPlan: vi.fn(),
+  RepairInstanceFiles: vi.fn(),
 }));
 // The copy dialog subscribes to download:progress, so the event bus is stubbed.
 vi.mock('../../wailsjs/runtime/runtime', () => ({
@@ -31,6 +36,45 @@ const ROOT_B = '/games/root-b';
 
 function disk(id: string, gameDir: string, extra: Partial<DiskVersion> = {}): DiskVersion {
   return { id, type: 'release', has_json: true, has_jar: true, game_dir: gameDir, ...extra };
+}
+
+// repairPlan is a services.RepairPlan projection with one entry per judgement
+// the backend can make, so the dialog shows every count it is allowed to claim.
+function repairPlan(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    game_dir: ROOT_A,
+    version_id: '1.20.4',
+    managed_pack: false,
+    items: [
+      { rel_path: 'versions/1.20.4/1.20.4.jar', category: 'jar', state: 'missing', action: 'download' },
+      { rel_path: 'libraries/a.jar', category: 'library', state: 'size_mismatch', action: 'replace' },
+      { rel_path: 'libraries/b.jar', category: 'library', state: 'hash_mismatch', action: 'replace' },
+      { rel_path: 'mods/user.jar', category: 'pack', state: 'unverifiable', action: 'skip', reason: 'no recorded hash' },
+    ],
+    notes: ['no cached pack archive'],
+    counts: {
+      checked: 4, ok: 0, missing: 1, size_mismatch: 1, hash_mismatch: 1,
+      unverifiable: 1, preserved: 1, actions: 3, restorable: 3, unrestorable: 0,
+    },
+    ...overrides,
+  };
+}
+
+function repairReport(message: string, summary: Record<string, number> = {}): Record<string, unknown> {
+  return {
+    plan: repairPlan(),
+    summary: {
+      checked: 4, ok: 0, missing: 1, size_mismatch: 1, hash_mismatch: 1, unverifiable: 1,
+      preserved: 1, actions: 3, restorable: 3, unrestorable: 0,
+      downloaded: 1, replaced: 2, cached: 0, failed: 0, restored: 0, ...summary,
+    },
+    message,
+    failures: [],
+  };
+}
+
+function okPlan(data: unknown = repairPlan()): Record<string, unknown> {
+  return { success: true, data, error: '' } as never;
 }
 
 function launchLabel(name: string, dir: string): string {
@@ -122,7 +166,8 @@ describe('InstanceLibrary badges and repair state (A2)', () => {
     expect(await screen.findByText('Old name')).toBeTruthy();
   });
 
-  it('marks an incomplete row as needing repair with a reason and a disabled button', async () => {
+  it('marks an incomplete row as needing repair with a reason and a working button', async () => {
+    vi.mocked(GetInstanceRepairPlan).mockResolvedValue(okPlan() as never);
     await readyRows(
       disk('1.20.4', ROOT_A, { has_jar: false }),
       disk('1.19.4', ROOT_B, { has_json: false, has_jar: false }),
@@ -136,11 +181,21 @@ describe('InstanceLibrary badges and repair state (A2)', () => {
 
     const repairs = screen.getAllByRole('button', { name: 'Repair' });
     expect(repairs).toHaveLength(2);
-    expect(repairs.every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+    expect(repairs.some(button => (button as HTMLButtonElement).disabled)).toBe(false);
 
     // Incomplete rows cannot be launched from the library.
     fireEvent.click(screen.getByRole('button', { name: launchLabel('1.20.4', ROOT_A) }));
     expect(props.onLaunchRow).not.toHaveBeenCalled();
+
+    // The badge is no longer a dead end: it opens 补全文件 for that root (slice A
+    // showed it disabled while the capability was still missing). The dialog
+    // covers the list, so the row checks above happen before it opens. The row is
+    // picked by its own folder so the assertion does not depend on sort order.
+    const rootA = within(screen.getAllByRole('listitem')
+      .find(item => item.textContent?.includes(ROOT_A)) as HTMLElement);
+    fireEvent.click(rootA.getByRole('button', { name: 'Repair' }));
+    await screen.findByText('Complete files: 1.20.4');
+    expect(GetInstanceRepairPlan).toHaveBeenCalledWith(ROOT_A, '1.20.4');
   });
 });
 
@@ -434,5 +489,146 @@ describe('InstanceLibrary isolated instance names (B1)', () => {
     const button = screen.getByRole('button', { name: launchLabel('十年之约', root) });
     fireEvent.click(button);
     await waitFor(() => expect(GetInstalledVersions).toHaveBeenCalled());
+  });
+});
+
+// 补全文件 (spec 0012 §7): the comparison is read before anything is written, a
+// zero-action plan must never claim a repair, and a refused run reads in the
+// player's language instead of the Go sentence.
+describe('InstanceLibrary complete files (E7)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(GetLastLaunchTimes).mockResolvedValue({ success: true, data: { times: {} }, error: '' });
+    vi.mocked(GetInstanceRepairPlan).mockResolvedValue(okPlan() as never);
+    vi.mocked(RepairInstanceFiles).mockResolvedValue(
+      { success: true, data: repairReport('repaired'), error: '' } as never,
+    );
+    vi.mocked(CancelInstall).mockResolvedValue({ success: true, data: { cancelled: true }, error: '' });
+  });
+
+  async function openRepair(): Promise<void> {
+    fireEvent.click(await screen.findByRole('button', { name: `More actions: 1.20.4 (${ROOT_A})` }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Complete files' }));
+    await screen.findByText('Complete files: 1.20.4');
+  }
+
+  it('reads the comparison first and only writes after the player confirms', async () => {
+    await readyRows(disk('1.20.4', ROOT_A));
+    const props = renderLibrary();
+    await openRepair();
+
+    expect(await screen.findByText('4 entries compared')).toBeTruthy();
+    expect(screen.getByText('Missing 1')).toBeTruthy();
+    expect(screen.getByText('Wrong length 1')).toBeTruthy();
+    expect(screen.getByText('Wrong hash 1')).toBeTruthy();
+    expect(screen.getByText('No recorded hash 1')).toBeTruthy();
+    expect(screen.getByText('3 file(s) need fixing.')).toBeTruthy();
+    // A note the backend recorded is surfaced, not swallowed by the view.
+    expect(screen.getByText(/no cached pack archive/)).toBeTruthy();
+    expect(RepairInstanceFiles).not.toHaveBeenCalled();
+
+    vi.mocked(GetInstalledVersions).mockResolvedValue({
+      success: true, data: { versions: [disk('1.20.4', ROOT_A)] }, error: '',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Start repair' }));
+
+    await waitFor(() => expect(RepairInstanceFiles).toHaveBeenCalledTimes(1));
+    const [taskID, dir, id] = vi.mocked(RepairInstanceFiles).mock.calls[0];
+    expect(taskID).toMatch(/^repair-/);
+    expect(dir).toBe(ROOT_A);
+    expect(id).toBe('1.20.4');
+
+    expect(await screen.findByText('Repair finished.')).toBeTruthy();
+    expect(screen.getByText('Refilled 1 · replaced 2 · restored 0 from the pack archive')).toBeTruthy();
+    // A finished run rescans the disk and keeps the repaired row selected.
+    await waitFor(() => expect(GetInstalledVersions).toHaveBeenCalledTimes(2));
+    expect(props.onSelectVersion).toHaveBeenCalledWith(
+      expect.objectContaining({ gameDir: ROOT_A, installed: true }),
+    );
+  });
+
+  it('says nothing needs repairing and issues no write when the plan has no actions', async () => {
+    vi.mocked(GetInstanceRepairPlan).mockResolvedValue(okPlan(repairPlan({
+      items: [],
+      counts: {
+        checked: 4, ok: 4, missing: 0, size_mismatch: 0, hash_mismatch: 0, unverifiable: 0,
+        preserved: 0, actions: 0, restorable: 0, unrestorable: 0,
+      },
+    })) as never);
+    await readyRows(disk('1.20.4', ROOT_A));
+    renderLibrary();
+    await openRepair();
+
+    expect(await screen.findByText(
+      'Nothing to repair: every compared entry already matches its recorded evidence.',
+    )).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start repair' })).toBeNull();
+    expect(RepairInstanceFiles).not.toHaveBeenCalled();
+  });
+
+  it('reports an unreadable list as a failure instead of a clean bill of health', async () => {
+    vi.mocked(GetInstanceRepairPlan).mockResolvedValue(
+      { success: false, error: 'no version recipe', data: null } as never,
+    );
+    await readyRows(disk('1.20.4', ROOT_A));
+    renderLibrary();
+    await openRepair();
+
+    expect(await screen.findByText('The file list could not be read: no version recipe')).toBeTruthy();
+    expect(screen.queryByText(/Nothing to repair/)).toBeNull();
+    expect(RepairInstanceFiles).not.toHaveBeenCalled();
+  });
+
+  it('shows a busy refusal as a localized line, never as the Go sentence', async () => {
+    vi.mocked(RepairInstanceFiles).mockResolvedValue({
+      success: false,
+      error: 'a download for this target is already running',
+      data: { busy: true, task_id: 'repair-earlier' },
+    } as never);
+    await readyRows(disk('1.20.4', ROOT_A));
+    renderLibrary();
+    await openRepair();
+    fireEvent.click(screen.getByRole('button', { name: 'Start repair' }));
+
+    const line = await screen.findByText(/Another download is already running for this target/);
+    expect(line.textContent).not.toContain('a download for this target is already running');
+    // The refused run is retryable under the same task identity.
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('lists what stayed broken when the run only partly succeeded', async () => {
+    vi.mocked(RepairInstanceFiles).mockResolvedValue({
+      success: true,
+      data: { ...repairReport('partial'), failures: ['libraries/b.jar: 404 from the source'] },
+      error: '',
+    } as never);
+    await readyRows(disk('1.20.4', ROOT_A));
+    renderLibrary();
+    await openRepair();
+    fireEvent.click(screen.getByRole('button', { name: 'Start repair' }));
+
+    expect(await screen.findByText('These files could not be fixed and stay broken:')).toBeTruthy();
+    expect(screen.getByText(/libraries\/b\.jar: 404 from the source/)).toBeTruthy();
+    expect(screen.queryByText('Repair finished.')).toBeNull();
+  });
+
+  it('cancels the running repair by its task id and says it was cancelled', async () => {
+    let release: (value: unknown) => void = () => {};
+    vi.mocked(RepairInstanceFiles).mockReturnValue(
+      new Promise(resolve => { release = resolve; }) as never,
+    );
+    await readyRows(disk('1.20.4', ROOT_A));
+    renderLibrary();
+    await openRepair();
+    fireEvent.click(screen.getByRole('button', { name: 'Start repair' }));
+    await waitFor(() => expect(RepairInstanceFiles).toHaveBeenCalledTimes(1));
+    const taskID = vi.mocked(RepairInstanceFiles).mock.calls[0][0];
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(CancelInstall).toHaveBeenCalledWith(taskID));
+    release({ success: false, error: 'context canceled', data: null });
+
+    expect(await screen.findByText('Repair cancelled.')).toBeTruthy();
+    expect(screen.queryByText('Repair finished.')).toBeNull();
   });
 });

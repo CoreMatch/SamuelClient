@@ -5,8 +5,11 @@ import {
   dirGroupKey,
   displayName,
   legacyKey,
+  needsRepair,
   nicknameFor,
   parseLastLaunchTimes,
+  parseRepairPlan,
+  parseRepairReport,
   repairReason,
   sortRows,
   type InstanceRow,
@@ -135,5 +138,81 @@ describe('recency ordering (A3)', () => {
       [named[1].key]: 'Aardvark',
     });
     expect(ordered.map(r => r.id)).toEqual(['1.20.5', '1.20.4']);
+  });
+});
+
+// The 补全文件 model is a projection of the Go payload; the view is only allowed
+// to render what the evidence says (spec 0012 §7).
+describe('repair plan parsing (E7)', () => {
+  const counts = {
+    checked: 3, ok: 1, missing: 1, size_mismatch: 0, hash_mismatch: 1, unverifiable: 1,
+    preserved: 1, actions: 2, restorable: 2, unrestorable: 0,
+  };
+
+  it('reads a full plan and normalizes the counts', () => {
+    const plan = parseRepairPlan({
+      game_dir: '/games/root-a',
+      version_id: '1.20.4',
+      managed_pack: true,
+      items: [
+        { rel_path: 'versions/1.20.4/1.20.4.jar', category: 'jar', state: 'missing', action: 'download' },
+        { rel_path: 'libraries/bad.jar', category: 'library', state: 'hash_mismatch', action: 'replace', expect_size: 10, expect_sha1: 'ab' },
+        { rel_path: 'mods/mine.jar', category: 'pack', state: 'unverifiable', action: 'skip', reason: 'no recorded hash' },
+        { rel_path: '', state: 'ok' },
+        { rel_path: 'weird', state: 'exploded', action: 'explode' },
+      ],
+      notes: ['no cached pack archive'],
+      counts,
+    });
+
+    expect(plan?.game_dir).toBe('/games/root-a');
+    expect(plan?.managed_pack).toBe(true);
+    // An item without a relative path is not an item, and an unknown judgement
+    // degrades to "cannot prove anything" rather than to a fixable state.
+    expect(plan?.items.map(item => item.rel_path)).toEqual([
+      'versions/1.20.4/1.20.4.jar', 'libraries/bad.jar', 'mods/mine.jar', 'weird',
+    ]);
+    expect(plan?.items[3].state).toBe('unverifiable');
+    expect(plan?.items[3].action).toBe('skip');
+    expect(needsRepair(plan)).toBe(true);
+  });
+
+  it('treats a plan it cannot read as no plan at all, never as a clean one', () => {
+    expect(parseRepairPlan(null)).toBeNull();
+    expect(parseRepairPlan({})).toBeNull();
+    // Missing game dir or a non-list of items means the comparison never ran.
+    expect(parseRepairPlan({ version_id: '1.20.4', items: [], counts })).toBeNull();
+    expect(parseRepairPlan({ game_dir: '/games/root-a', counts })).toBeNull();
+    expect(needsRepair(null)).toBe(false);
+    // Absent counters read as zero instead of undefined.
+    const partial = parseRepairPlan({ game_dir: '/games/root-a', items: [] });
+    expect(partial?.counts).toEqual({
+      checked: 0, ok: 0, missing: 0, size_mismatch: 0, hash_mismatch: 0, unverifiable: 0,
+      preserved: 0, actions: 0, restorable: 0, unrestorable: 0,
+    });
+  });
+
+  it('keeps a zero-action result distinct from a repair that ran', () => {
+    const plan = parseRepairPlan({ game_dir: '/games/root-a', items: [], counts: { ...counts, actions: 0 } });
+    expect(needsRepair(plan)).toBe(false);
+
+    const noop = parseRepairReport({ plan, summary: counts, message: 'noop', failures: [] });
+    expect(noop?.message).toBe('noop');
+    expect(noop?.summary.downloaded).toBe(0);
+    expect(noop?.failures).toEqual([]);
+
+    const ran = parseRepairReport({
+      plan: { ...plan, counts: { ...counts, actions: 0 } },
+      summary: { ...counts, actions: 0, downloaded: 2, replaced: 1, cached: 3, failed: 1, restored: 4 },
+      message: 'partial',
+      failures: ['a.jar: 404'],
+    });
+    expect(ran?.summary).toMatchObject({ downloaded: 2, replaced: 1, cached: 3, failed: 1, restored: 4 });
+    expect(ran?.message).toBe('partial');
+    expect(ran?.failures).toEqual(['a.jar: 404']);
+    // A message the backend never produces is not invented by the view.
+    expect(parseRepairReport({ plan, summary: counts, message: 'great success' })?.message).toBe('');
+    expect(parseRepairReport({ summary: counts })).toBeNull();
+    expect(parseRepairReport(null)).toBeNull();
   });
 });
