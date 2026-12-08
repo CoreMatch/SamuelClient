@@ -86,6 +86,14 @@ describe('badges, repair reasons and names (A2)', () => {
     expect(nicknameFor(row, { [row.key]: 'Row name', [legacyKey('1.20.4')]: 'Legacy name' })).toBe('Row name');
     expect(displayName(row, {})).toBe('1.20.4');
     expect(displayName(makeRow('1.20.4', ROOT_A, { modpackName: 'Sky' }), {})).toBe('Sky');
+    // B1/B2: an isolated root's own recorded name titles the row, and a nickname
+    // still overrides it.
+    expect(displayName(makeRow('1.20.4', ROOT_A, { name: '十年之约' }), {})).toBe('十年之约');
+    expect(displayName(makeRow('1.20.4', ROOT_A, { name: '十年之约', modpackName: 'Sky' }), {})).toBe('十年之约');
+    expect(displayName(
+      makeRow('1.20.4', ROOT_A, { name: '十年之约' }),
+      { [versionKey({ id: '1.20.4', gameDir: ROOT_A, type: 'release', installed: true })]: '自定义' },
+    )).toBe('自定义');
   });
 });
 

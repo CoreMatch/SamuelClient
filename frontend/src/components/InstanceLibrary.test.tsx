@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import InstanceLibrary from './InstanceLibrary';
-import { GetInstalledVersions, GetLastLaunchTimes, OpenGameDir } from '../../wailsjs/go/main/App';
+import {
+  CancelInstall,
+  CopyInstance,
+  GetInstalledVersions,
+  GetLastLaunchTimes,
+  OpenGameDir,
+} from '../../wailsjs/go/main/App';
 import { versionKey } from '../types';
 import type { DiskVersion, InstalledVersion } from '../types';
 
@@ -10,6 +16,14 @@ vi.mock('../../wailsjs/go/main/App', () => ({
   GetInstalledVersions: vi.fn(),
   GetLastLaunchTimes: vi.fn(async () => ({ success: true, data: { times: {} } })),
   OpenGameDir: vi.fn(),
+  // The copy flow (spec 0012 §6.2) is driven entirely by these two bindings.
+  CopyInstance: vi.fn(),
+  CancelInstall: vi.fn(),
+}));
+// The copy dialog subscribes to download:progress, so the event bus is stubbed.
+vi.mock('../../wailsjs/runtime/runtime', () => ({
+  EventsOn: vi.fn(() => vi.fn()),
+  EventsOff: vi.fn(),
 }));
 
 const ROOT_A = '/games/root-a';
@@ -277,5 +291,148 @@ describe('InstanceLibrary focus after login (A4)', () => {
     expect(props.onLaunchRow).not.toHaveBeenCalled();
     // Nothing steals focus when the remembered row is gone.
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe('InstanceLibrary copy instance (B2)', () => {
+  const COPY_DIR = '/games/instances/instance-1.20.4-sky-abc1234567';
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(GetLastLaunchTimes).mockResolvedValue({ success: true, data: { times: {} }, error: '' });
+    vi.mocked(CopyInstance).mockResolvedValue({ success: true, data: null, error: '' });
+    vi.mocked(CancelInstall).mockResolvedValue({ success: true, data: { cancelled: true }, error: '' });
+  });
+
+  async function openCopyDialog(dir = ROOT_A): Promise<void> {
+    fireEvent.click(await screen.findByRole('button', { name: `More actions: 1.20.4 (${dir})` }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy instance' }));
+    await screen.findByText('Copy 1.20.4');
+  }
+
+  it('offers a copy entry whose switches default to configs plus mods', async () => {
+    const checked = (name: string): boolean =>
+      (screen.getByRole('checkbox', { name }) as HTMLInputElement).checked;
+    await readyRows(disk('1.20.4', ROOT_A));
+    renderLibrary();
+    await openCopyDialog();
+
+    expect(checked('Configs')).toBe(true);
+    expect(checked('Mods')).toBe(true);
+    expect(checked('Resource packs')).toBe(false);
+    expect(checked('Shaders')).toBe(false);
+    expect(checked('Saves')).toBe(false);
+    // The copy never reuses the source folder: the hint says a separate root.
+    expect(screen.getByText(/gets its own folder/)).toBeTruthy();
+  });
+
+  it('copies the row root with the chosen switches, then selects and rescans', async () => {
+    await readyRows(disk('1.20.4', ROOT_A));
+    const props = renderLibrary();
+    await openCopyDialog();
+
+    vi.mocked(GetInstalledVersions).mockResolvedValue({
+      success: true,
+      data: { versions: [disk('1.20.4', ROOT_A), disk('1.20.4', COPY_DIR, { name: 'Sky copy' })] },
+      error: '',
+    });
+    vi.mocked(CopyInstance).mockResolvedValue({
+      success: true,
+      data: { name: 'Sky copy', version_id: '1.20.4', game_dir: COPY_DIR, loader: 'vanilla' },
+      error: '',
+    });
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'New instance name' }), {
+      target: { value: 'Sky copy' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Saves' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create copy' }));
+
+    await waitFor(() => expect(CopyInstance).toHaveBeenCalledTimes(1));
+    const [taskID, request] = vi.mocked(CopyInstance).mock.calls[0];
+    expect(taskID).toMatch(/^copy-/);
+    expect(request.source_dir).toBe(ROOT_A);
+    expect(request.version_id).toBe('1.20.4');
+    expect(request.name).toBe('Sky copy');
+    expect(request.options).toEqual({
+      configs: true, mods: true, resource_packs: false, shader_packs: false, saves: true,
+    });
+
+    await waitFor(() => expect(props.onSelectVersion).toHaveBeenCalledWith(
+      expect.objectContaining({ id: '1.20.4', gameDir: COPY_DIR, name: 'Sky copy' }),
+    ));
+    // The library rescans so the new root is visible, and the copy's own name
+    // is what the row shows.
+    await waitFor(() => expect(GetInstalledVersions).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('button', { name: launchLabel('Sky copy', COPY_DIR) })).toBeTruthy();
+  });
+
+  it('refuses to start a copy without a name', async () => {
+    await readyRows(disk('1.20.4', ROOT_A));
+    renderLibrary();
+    await openCopyDialog();
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'New instance name' }), { target: { value: '  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create copy' }));
+
+    expect(await screen.findByText('Enter a name for the copy.')).toBeTruthy();
+    expect(CopyInstance).not.toHaveBeenCalled();
+  });
+
+  it('cancels an in-flight copy with the same task id and publishes nothing', async () => {
+    await readyRows(disk('1.20.4', ROOT_A));
+    const props = renderLibrary();
+    await openCopyDialog();
+
+    let resolveCopy!: (value: unknown) => void;
+    const pending = new Promise(resolve => { resolveCopy = resolve; });
+    vi.mocked(CopyInstance).mockReturnValue(pending as ReturnType<typeof CopyInstance>);
+    fireEvent.click(screen.getByRole('button', { name: 'Create copy' }));
+    await waitFor(() => expect(CopyInstance).toHaveBeenCalledTimes(1));
+    const taskID = vi.mocked(CopyInstance).mock.calls[0][0];
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(CancelInstall).toHaveBeenCalledWith(taskID));
+
+    // The backend settles the cancelled run as a failure; no row is selected.
+    resolveCopy({ success: false, data: null, error: 'install cancelled' });
+    expect(await screen.findByText(/No partial instance was created/)).toBeTruthy();
+    expect(props.onSelectVersion).not.toHaveBeenCalled();
+    expect(GetInstalledVersions).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed copy inside the dialog and keeps the source row', async () => {
+    await readyRows(disk('1.20.4', ROOT_A));
+    const props = renderLibrary();
+    await openCopyDialog();
+
+    vi.mocked(CopyInstance).mockResolvedValue({
+      success: false, data: null, error: '实例目录已存在',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create copy' }));
+
+    expect(await screen.findByText(/Copy failed/)).toBeTruthy();
+    expect(screen.getByText(/实例目录已存在/)).toBeTruthy();
+    expect(props.onSelectVersion).not.toHaveBeenCalled();
+    expect(GetInstalledVersions).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('InstanceLibrary isolated instance names (B1)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(GetLastLaunchTimes).mockResolvedValue({ success: true, data: { times: {} }, error: '' });
+  });
+
+  it('titles a created or copied root with the name recorded by the backend', async () => {
+    const root = '/games/instances/instance-1.20.4-abc1234567';
+    await readyRows(disk('1.20.4', root, { name: '十年之约' }));
+    renderLibrary();
+
+    expect(await screen.findByText('十年之约')).toBeTruthy();
+    // The launch request is built from this row, so it points at its own root.
+    const button = screen.getByRole('button', { name: launchLabel('十年之约', root) });
+    fireEvent.click(button);
+    await waitFor(() => expect(GetInstalledVersions).toHaveBeenCalled());
   });
 });
