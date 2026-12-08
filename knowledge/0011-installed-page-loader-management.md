@@ -46,7 +46,7 @@ remain focused on selecting and launching a version.
 - Profile-only deletion and launcher profile cleanup:
   `internal/services/loader_profile.go:12-42 fp=049e9cf2,44-70`.
 - Installed-page add/remove coverage:
-  `frontend/src/components/VersionManager.test.tsx:119-201 fp=d58bfc1a`;
+  `frontend/src/components/VersionManager.test.tsx:133-216 fp=ed0f9837`;
   profile preservation coverage:
   `internal/services/loader_profile_test.go:10-74 fp=a894d2e5`.
 - Play remains launch-focused with a read-only loader display:

@@ -75,9 +75,9 @@ Product decisions recorded with the owner (2026-11-15):
   `frontend/src/App.tsx:197 fp=599c9012` (both now send `authlib_jar: ''`).
 - Tests: `internal/services/authlib_jar_test.go` (extraction,
   idempotence, corrupt-copy replacement, manifest/version cross-check),
-  `internal/services/mc_services_test.go:1835 fp=3a1581e5`
+  `internal/services/mc_services_test.go:1845 fp=3a1581e5`
   (`TestLaunchGameBundledAuthlibJar`: default, override, non-HRPAuth),
-  `smoke_test.go:225 fp=2930e62b` (end-to-end `-javaagent` assertion).
+  `smoke_test.go:270 fp=8f576052` (end-to-end `-javaagent` assertion).
 - Artifact index `https://authlib-injector.yushi.moe/artifact/latest.json`
   (fetched 2026-11-15): version 1.2.8, build 56, download URL
   `/artifact/56/authlib-injector-1.2.8.jar`, SHA-256 as above; the
