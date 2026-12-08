@@ -126,3 +126,150 @@ export function sortRows(
     return (a.gameDir ?? '').localeCompare(b.gameDir ?? '');
   });
 }
+
+// --- 补全文件 / complete files (spec 0012 §7) -----------------------------------
+// These mirror the Go binding payloads (services.RepairItem / RepairCounts /
+// RepairPlan / RepairReport) field for field. Nothing here judges a file: the
+// evidence is collected in Go, the view only reports it.
+
+export type RepairState = 'ok' | 'missing' | 'size_mismatch' | 'hash_mismatch' | 'unverifiable';
+export type RepairAction = '' | 'download' | 'replace' | 'restore' | 'skip';
+export type RepairCategory = 'jar' | 'library' | 'native' | 'asset' | 'pack';
+
+export interface RepairItem {
+  rel_path: string;
+  category: RepairCategory;
+  state: RepairState;
+  action: RepairAction;
+  expect_size?: number;
+  expect_sha1?: string;
+  reason?: string;
+}
+
+export interface RepairCounts {
+  checked: number;
+  ok: number;
+  missing: number;
+  size_mismatch: number;
+  hash_mismatch: number;
+  unverifiable: number;
+  preserved: number;
+  actions: number;
+  restorable: number;
+  unrestorable: number;
+}
+
+export interface RepairPlan {
+  game_dir: string;
+  version_id: string;
+  managed_pack: boolean;
+  items: RepairItem[];
+  notes: string[];
+  counts: RepairCounts;
+}
+
+export interface RepairSummary extends RepairCounts {
+  downloaded: number;
+  replaced: number;
+  cached: number;
+  failed: number;
+  restored: number;
+}
+
+export interface RepairReport {
+  plan: RepairPlan;
+  summary: RepairSummary;
+  message: 'noop' | 'repaired' | 'partial' | '';
+  failures: string[];
+}
+
+const REPAIR_STATES: RepairState[] = ['ok', 'missing', 'size_mismatch', 'hash_mismatch', 'unverifiable'];
+const REPAIR_ACTIONS: RepairAction[] = ['', 'download', 'replace', 'restore', 'skip'];
+
+function asNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+// repairCounts reads a counts object leniently: an absent field is zero, never
+// undefined, so a summary line cannot render "NaN".
+function repairCounts(value: unknown): RepairCounts {
+  const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  return {
+    checked: asNumber(raw.checked),
+    ok: asNumber(raw.ok),
+    missing: asNumber(raw.missing),
+    size_mismatch: asNumber(raw.size_mismatch),
+    hash_mismatch: asNumber(raw.hash_mismatch),
+    unverifiable: asNumber(raw.unverifiable),
+    preserved: asNumber(raw.preserved),
+    actions: asNumber(raw.actions),
+    restorable: asNumber(raw.restorable),
+    unrestorable: asNumber(raw.unrestorable),
+  };
+}
+
+function repairItem(value: unknown): RepairItem | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const rel = typeof raw.rel_path === 'string' ? raw.rel_path : '';
+  if (!rel) return null;
+  const state = REPAIR_STATES.includes(raw.state as RepairState) ? raw.state as RepairState : 'unverifiable';
+  const action = REPAIR_ACTIONS.includes(raw.action as RepairAction) ? raw.action as RepairAction : 'skip';
+  return {
+    rel_path: rel,
+    category: (raw.category ?? '') as RepairCategory,
+    state,
+    action,
+    ...(typeof raw.expect_size === 'number' ? { expect_size: raw.expect_size } : {}),
+    ...(typeof raw.expect_sha1 === 'string' ? { expect_sha1: raw.expect_sha1 } : {}),
+    ...(typeof raw.reason === 'string' ? { reason: raw.reason } : {}),
+  };
+}
+
+// parseRepairPlan accepts the ApiResponse data for GetInstanceRepairPlan. A
+// payload without a usable game dir or item list is not a plan at all, so the
+// dialog can say the list could not be read instead of claiming nothing was
+// wrong — an unread plan must never look like "no repair needed".
+export function parseRepairPlan(data: unknown): RepairPlan | null {
+  if (!data || typeof data !== 'object') return null;
+  const raw = data as Record<string, unknown>;
+  const gameDir = typeof raw.game_dir === 'string' ? raw.game_dir : '';
+  if (!gameDir || !Array.isArray(raw.items)) return null;
+  return {
+    game_dir: gameDir,
+    version_id: typeof raw.version_id === 'string' ? raw.version_id : '',
+    managed_pack: raw.managed_pack === true,
+    items: raw.items.map(repairItem).filter((item): item is RepairItem => item !== null),
+    notes: (Array.isArray(raw.notes) ? raw.notes : []).filter((n): n is string => typeof n === 'string'),
+    counts: repairCounts(raw.counts),
+  };
+}
+
+export function parseRepairReport(data: unknown): RepairReport | null {
+  const plan = parseRepairPlan((data as { plan?: unknown } | null)?.plan);
+  if (!data || typeof data !== 'object' || !plan) return null;
+  const raw = data as Record<string, unknown>;
+  const summary = repairCounts(raw.summary) as RepairSummary;
+  const extra = (raw.summary && typeof raw.summary === 'object' ? raw.summary : {}) as Record<string, unknown>;
+  summary.downloaded = asNumber(extra.downloaded);
+  summary.replaced = asNumber(extra.replaced);
+  summary.cached = asNumber(extra.cached);
+  summary.failed = asNumber(extra.failed);
+  summary.restored = asNumber(extra.restored);
+  const message = typeof raw.message === 'string' ? raw.message : '';
+  return {
+    plan,
+    summary,
+    message: (['noop', 'repaired', 'partial'] as const).includes(message as 'noop')
+      ? message as RepairReport['message']
+      : '',
+    failures: (Array.isArray(raw.failures) ? raw.failures : []).filter((f): f is string => typeof f === 'string'),
+  };
+}
+
+// needsRepair is the one question the library asks a plan: does anything the
+// launcher can prove is broken, and can fetch again, exist? Zero means the
+// dialog must say "nothing to repair" rather than offer a no-op run.
+export function needsRepair(plan: RepairPlan | null): boolean {
+  return (plan?.counts.actions ?? 0) > 0;
+}
