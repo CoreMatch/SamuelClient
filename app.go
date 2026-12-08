@@ -97,6 +97,13 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 
+	// Slice F (spec 0012 §8): forward every launch diagnostic to the frontend.
+	// The records are sanitized and keyed by launch id, so an exit that arrives
+	// out of order still identifies its own process.
+	a.launcherService.SetDiagnosticsSink(func(d services.LaunchDiagnostics) {
+		a.emit("launcher:diagnostics", d)
+	})
+
 	// Initialize database. Data lives next to the executable (ADR-0010);
 	// adopt any pre-portability ~/.hrpml data before opening the new path.
 	database.AdoptLegacyData(database.DataDir())

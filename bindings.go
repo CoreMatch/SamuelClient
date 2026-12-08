@@ -17,6 +17,16 @@ package main
 //     Payload: {"source": "stdout"|"stderr", "line": string}.
 //     For the game process, emission starts after LaunchGame returns success
 //     and ends when the process exits.
+//   - "launcher:diagnostics" — the sanitized launch summary of one attempt
+//     (spec 0012 §8). Payload: a services.LaunchDiagnostics object keyed by
+//     "launch_id", the id LaunchGame returns. One event per stage:
+//     stage "preparing" opens the attempt and repeats when a check fails,
+//     "start_failed" means the game binary could not be exec'd, and "exited"
+//     reports the status of a process that ran. exit_kind is "none" (no code
+//     exists — the process never started), "code" (exit_code is the real
+//     status), "signal" or "unknown" (exit_code stays null). Events from two
+//     interleaving launches are told apart by launch_id, never by arrival
+//     order. The record carries no argv, token, full local path or log line.
 //   - "download:progress" — progress while DownloadVersion installs a
 //     version. Payload: {"task_id": string, "version_id": string, "attempt":
 //     number, "kind": "version"|"loader"|"java"|"modpack"|"modpack-repair"|
@@ -1063,23 +1073,36 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		return &models.ApiResponse{Success: false, Error: "access token and client token are required"}
 	}
 
+	gameDir := req.GameDir
+	if gameDir == "" {
+		gameDir = a.launcherService.ResolveGameDir()
+	}
+
+	// Slice F (spec 0012 §8): every accepted launch request opens a diagnostic
+	// record at the prepare/check stage. The launch id ties the request, the
+	// process and the instance together, so an exit event that arrives after
+	// this binding returned — or after another launch started — still lands on
+	// the right row.
+	trace := a.launcherService.StartLaunch(req.VersionID, launchLoaderLabel(req), gameDir)
+	// preparingFail closes a launch that never reached a process. The record
+	// deliberately carries no exit code, only the readable check error.
+	preparingFail := func(msg string) *models.ApiResponse {
+		a.launcherService.FailLaunch(trace, services.LaunchStagePreparing, msg)
+		return &models.ApiResponse{Success: false, Error: msg}
+	}
+
 	var bedWars services.BedWarsLaunch
 	if req.HandoffID != "" {
 		var launchErr error
 		bedWars, launchErr = a.beginBedWarsLaunch(req)
 		if launchErr != nil {
-			return &models.ApiResponse{Success: false, Error: launchErr.Error()}
+			return preparingFail(launchErr.Error())
 		}
 		defer func() {
 			a.handoffMu.Lock()
 			a.handoffLaunching = false
 			a.handoffMu.Unlock()
 		}()
-	}
-
-	gameDir := req.GameDir
-	if gameDir == "" {
-		gameDir = a.launcherService.ResolveGameDir()
 	}
 
 	// Match handoff preflight (INTEROP-SPEC §6): validate the join target
@@ -1089,13 +1112,10 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	if req.JoinServer != "" {
 		jt := interop.JoinTarget{Host: req.JoinServer, Port: req.JoinPort}
 		if err := jt.Validate(); err != nil {
-			return &models.ApiResponse{Success: false, Error: "invalid join target: " + err.Error()}
+			return preparingFail("invalid join target: " + err.Error())
 		}
 		if err := interop.CheckReachable(jt.Host, jt.Port, interop.ReachabilityTimeout); err != nil {
-			return &models.ApiResponse{
-				Success: false,
-				Error:   fmt.Sprintf("match server %s:%d is not reachable right now: %v", jt.Host, jt.Port, err),
-			}
+			return preparingFail(fmt.Sprintf("match server %s:%d is not reachable right now: %v", jt.Host, jt.Port, err))
 		}
 	}
 
@@ -1105,7 +1125,7 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	// fetch.
 	javaPath, err := a.prepareModpackLaunch(gameDir, req.VersionID, req.JavaPath)
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: "prepare modpack: " + err.Error()}
+		return preparingFail("prepare modpack: " + err.Error())
 	}
 	if bedWars.GroupID != 0 {
 		candidates := []string{javaPath}
@@ -1123,7 +1143,7 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		}
 		javaPath, err = a.launcherService.BedWarsJava(gameDir, req.VersionID, candidates)
 		if err != nil {
-			return &models.ApiResponse{Success: false, Error: err.Error()}
+			return preparingFail(err.Error())
 		}
 	}
 	authlibMeta := req.AuthlibMeta
@@ -1188,7 +1208,7 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	}
 
 	if bedWars.GroupID != 0 {
-		result := a.launcherService.LaunchBedWarsGame(config, version, account, logCallback, bedWars)
+		result := a.launcherService.LaunchBedWarsGameTraced(trace, config, version, account, logCallback, bedWars)
 		if result.Success {
 			a.markLaunchSuccess(req.VersionID, gameDir, result)
 			a.handoffMu.Lock()
@@ -1203,11 +1223,48 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		}
 		return result
 	}
-	result := a.launcherService.LaunchGame(config, version, account, logCallback)
+	result := a.launcherService.LaunchGameTraced(trace, config, version, account, logCallback)
 	if result != nil && result.Success {
 		a.markLaunchSuccess(req.VersionID, gameDir, result)
 	}
 	return result
+}
+
+// launchLoaderLabel renders the loader field of a diagnostic record from the
+// launch request ("fabric 0.14.21"); an empty result means vanilla and is
+// normalized by the services layer.
+func launchLoaderLabel(req LaunchGameRequest) string {
+	loader := strings.TrimSpace(req.LoaderType)
+	if loader == "" || strings.EqualFold(loader, "none") {
+		return ""
+	}
+	if build := strings.TrimSpace(req.LoaderVersion); build != "" {
+		return loader + " " + build
+	}
+	return loader
+}
+
+// GetLaunchDiagnostics returns the sanitized launch summaries of this session,
+// most recent first (spec 0012 §8). The list is bounded and in-memory: a restart
+// clears it, and no record contains the launch command, a token or a full local
+// path.
+func (a *App) GetLaunchDiagnostics() *models.ApiResponse {
+	return &models.ApiResponse{
+		Success: true,
+		Data:    a.launcherService.RecentLaunchDiagnostics(),
+	}
+}
+
+// CopyLaunchSummary hands the frontend the fixed-field, clipboard-ready summary
+// for one launch id. It is generated from the sanitized record only, so the
+// frontend never assembles text out of raw logs or config values.
+func (a *App) CopyLaunchSummary(launchID string) *models.ApiResponse {
+	for _, rec := range a.launcherService.RecentLaunchDiagnostics() {
+		if rec.LaunchID == launchID {
+			return &models.ApiResponse{Success: true, Data: services.LaunchSummaryText(rec)}
+		}
+	}
+	return &models.ApiResponse{Success: false, Error: "no diagnostic for that launch"}
 }
 
 // markLaunchSuccess records the row's last-launch time only when the backend

@@ -1842,13 +1842,21 @@ func TestLaunchGameBundledAuthlibJar(t *testing.T) {
 	pointHRPAuthAt(t, "https://auth.example.com")
 
 	javaPath := filepath.Join(t.TempDir(), "java")
-	if err := os.WriteFile(javaPath, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	argvDump := filepath.Join(t.TempDir(), "argv.bin")
+	// The fake java records the argv it was really handed, so the injection
+	// contract is checked against the live command line and not against
+	// anything the launcher chose to echo back.
+	fakeJava := "#!/bin/sh\nprintf '%s\\0' \"$@\" > " + argvDump + "\nexit 0\n"
+	if err := os.WriteFile(javaPath, []byte(fakeJava), 0755); err != nil {
 		t.Fatalf("write fake java: %v", err)
 	}
 
 	svc := NewLauncherService()
 	version := &models.MinecraftVersion{VersionID: "1.99"}
 	account := &models.MinecraftAccount{Username: "Steve", UUID: "u", AccessToken: "at", ClientToken: "ct", AuthType: "hrpauth"}
+
+	feed := &diagFeed{}
+	svc.SetDiagnosticsSink(feed.add)
 
 	launchArgs := func(jarOverride string) string {
 		t.Helper()
@@ -1865,11 +1873,35 @@ func TestLaunchGameBundledAuthlibJar(t *testing.T) {
 		if !ok {
 			t.Fatalf("LaunchGame Data is %T, want map", res.Data)
 		}
-		args, ok := data["args"].([]string)
-		if !ok {
-			t.Fatalf("LaunchGame args is %T, want []string", data["args"])
+		// NO-LOG-CREDENTIALS (spec 0012 §8): the launch response must not carry
+		// the argv, because the access token lives in it.
+		if _, leaked := data["args"]; leaked {
+			t.Fatalf("LaunchGame data must not expose the launch argv: %#v", data["args"])
 		}
-		return strings.Join(args, "\x00")
+		launchID, _ := data["launch_id"].(string)
+		if launchID == "" {
+			t.Fatal("LaunchGame data is missing launch_id")
+		}
+		rec := feed.waitFor(t, launchID, LaunchStageExited)
+		if rec.Stage != LaunchStageExited || rec.ExitKind != ExitKindCode || rec.ExitCode == nil || *rec.ExitCode != 0 {
+			t.Errorf("diagnostics for %s = %+v, want exited with code 0", launchID, rec)
+		}
+		logPath, _ := data["log_path"].(string)
+		if logPath == "" {
+			t.Fatal("LaunchGame data is missing log_path")
+		}
+		logBytes, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read launch log: %v", err)
+		}
+		if strings.Contains(string(logBytes), "--accessToken") {
+			t.Error("launch log recorded the credential-bearing access token flag")
+		}
+		raw, err := os.ReadFile(argvDump)
+		if err != nil {
+			t.Fatalf("read argv dump: %v", err)
+		}
+		return string(raw)
 	}
 
 	// No explicit jar: the bundled agent is extracted and injected.
@@ -1969,21 +2001,6 @@ func TestResolveVersionType(t *testing.T) {
 func TestStripDashes(t *testing.T) {
 	if got := stripDashes("aa-bb-cc"); got != "aabbcc" {
 		t.Errorf("stripDashes = %q, want aabbcc", got)
-	}
-}
-
-func TestShellQuote(t *testing.T) {
-	if got := shellQuote("plain"); got != "plain" {
-		t.Errorf("shellQuote(plain) = %q", got)
-	}
-	if got := shellQuote(""); got != "''" {
-		t.Errorf("shellQuote(empty) = %q, want ''", got)
-	}
-	if got := shellQuote("has space"); !strings.Contains(got, "'") {
-		t.Errorf("shellQuote(has space) = %q, want quoted", got)
-	}
-	if got := shellQuote("it's"); got != `'it'\''s'` {
-		t.Errorf("shellQuote(it's) = %q, want 'it'\\''s'", got)
 	}
 }
 

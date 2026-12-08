@@ -1538,6 +1538,14 @@ type LauncherService struct {
 	bedWarsGames map[string]*bedWarsProcess
 	authService  *AuthService
 	bmclService  *BMCLAPIService
+
+	// Launch diagnostics (spec 0012 §8): the in-session diary keyed by launch
+	// id, plus the sink that forwards each update to the frontend as a
+	// "launcher:diagnostics" event. Guarded by diagMu; never persisted.
+	diagMu      sync.Mutex
+	diagRecords map[string]LaunchDiagnostics
+	diagOrder   []string
+	diagSink    func(LaunchDiagnostics)
 }
 
 // NewLauncherService creates a new LauncherService
@@ -2023,14 +2031,53 @@ func stripDashes(s string) string {
 // "launcher:log" event so the UI can render live launch logs without any
 // HTTP polling.
 func (l *LauncherService) LaunchGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string)) *models.ApiResponse {
-	return l.launchGame(config, version, account, logCallback, BedWarsLaunch{})
+	return l.launchGame(LaunchTrace{}, config, version, account, logCallback, BedWarsLaunch{})
+}
+
+// LaunchGameTraced is LaunchGame for a launch attempt the binding already
+// opened a diagnostic record for (spec 0012 §8): the process, the request and
+// the instance are then correlated by trace.ID.
+func (l *LauncherService) LaunchGameTraced(trace LaunchTrace, config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string)) *models.ApiResponse {
+	return l.launchGame(trace, config, version, account, logCallback, BedWarsLaunch{})
 }
 
 func (l *LauncherService) LaunchBedWarsGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
-	return l.launchGame(config, version, account, logCallback, match)
+	return l.launchGame(LaunchTrace{}, config, version, account, logCallback, match)
 }
 
-func (l *LauncherService) launchGame(config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
+// LaunchBedWarsGameTraced is LaunchBedWarsGame with a caller-supplied launch
+// trace. Managed BedWars process handling is unchanged.
+func (l *LauncherService) LaunchBedWarsGameTraced(trace LaunchTrace, config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
+	return l.launchGame(trace, config, version, account, logCallback, match)
+}
+
+func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherConfig, version *models.MinecraftVersion, account *models.MinecraftAccount, logCallback func(source, line string), match BedWarsLaunch) *models.ApiResponse {
+	gameDir := config.GameDir
+	if gameDir == "" {
+		gameDir = l.ResolveGameDir()
+	}
+	if trace.ID == "" {
+		trace = l.StartLaunch(versionIDOf(version), loaderLabelOf(version), gameDir)
+	}
+	if account != nil {
+		// Values to scrub out of any reason string; never recorded themselves.
+		trace.Secrets = append(trace.Secrets, account.AccessToken, account.ClientToken)
+	}
+	if trace.VersionID == "" {
+		trace.VersionID = versionIDOf(version)
+	}
+	if label := loaderLabelOf(version); label != "" {
+		trace.Loader = label
+	}
+	trace.Loader = normalizeLoader(trace.Loader)
+	// fail is the single exit door for everything before the process exists:
+	// the diagnostic names the real stage and a readable reason, and never an
+	// exit code.
+	fail := func(stage string, err error) *models.ApiResponse {
+		l.FailLaunch(trace, stage, err.Error())
+		return &models.ApiResponse{Success: false, Error: err.Error()}
+	}
+
 	// HRPAuth sessions only authenticate in-game through authlib-injector;
 	// default to the agent bundled in the binary (ADR-0009) unless an
 	// explicit jar is configured. Extraction failure aborts the launch —
@@ -2038,37 +2085,34 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 	if account != nil && IsHRPAuthAccount(account.AuthType) && config.AuthlibJar == "" {
 		jarPath, err := EnsureAuthlibInjectorJar()
 		if err != nil {
-			return &models.ApiResponse{Success: false, Error: fmt.Sprintf("authlib-injector: %v", err)}
+			return fail(LaunchStagePreparing, fmt.Errorf("authlib-injector: %w", err))
 		}
 		config.AuthlibJar = jarPath
 	}
 
 	args, err := l.BuildLaunchCommand(config, version, account)
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-
-	gameDir := config.GameDir
-	if gameDir == "" {
-		gameDir = l.ResolveGameDir()
+		return fail(LaunchStagePreparing, err)
 	}
 
 	logsDir := filepath.Join(gameDir, "logs")
 	if err := os.MkdirAll(logsDir, 0755); err != nil {
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("create logs dir: %v", err)}
+		return fail(LaunchStagePreparing, fmt.Errorf("create logs dir: %w", err))
 	}
 	logPath := filepath.Join(logsDir, fmt.Sprintf("launcher-%s.log", time.Now().Format("20060102-150405")))
 	logFile, err := os.Create(logPath)
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("create log file: %v", err)}
+		return fail(LaunchStagePreparing, fmt.Errorf("create log file: %w", err))
 	}
 
-	// Write the exact command we are about to run, for debugging.
-	fmt.Fprintf(logFile, "# Minecraft launch command\n# %s\n\n", time.Now().Format(time.RFC3339))
-	for _, a := range args {
-		fmt.Fprintf(logFile, "%s ", shellQuote(a))
-	}
-	fmt.Fprintln(logFile)
+	// The launch argv contains the session access token, so it is never written
+	// to disk (spec 0012 §8, NO-LOG-CREDENTIALS). The log carries the sanitized
+	// launch facts instead; the game itself still receives every argument.
+	fmt.Fprintf(logFile, "# Minecraft launch\n# %s\n", time.Now().Format(time.RFC3339))
+	fmt.Fprintf(logFile, "# launch_id: %s\n# version: %s\n# loader: %s\n# java: %s\n# game_dir: %s\n# memory: %d-%d MB\n# window: %dx%d\n",
+		trace.ID, trace.VersionID, trace.Loader, config.JavaPath, gameDir,
+		config.MinMemory, config.MaxMemory, config.GameWidth, config.GameHeight)
+	fmt.Fprintf(logFile, "# command: %d arguments (not recorded: they contain the session token)\n\n", len(args))
 
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = gameDir
@@ -2079,15 +2123,19 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 	//   - mc_services_windows.go (Windows)
 	configureDetachedProcess(cmd)
 
+	// failOpen is fail for the paths where the log file is already created.
+	failOpen := func(stage string, err error) *models.ApiResponse {
+		logFile.Close()
+		return fail(stage, err)
+	}
+
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		logFile.Close()
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("stdout pipe: %v", err)}
+		return failOpen(LaunchStagePreparing, fmt.Errorf("stdout pipe: %w", err))
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		logFile.Close()
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("stderr pipe: %v", err)}
+		return failOpen(LaunchStagePreparing, fmt.Errorf("stderr pipe: %w", err))
 	}
 
 	var tracked *bedWarsProcess
@@ -2098,12 +2146,10 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 		l.bedWarsMu.Lock()
 		defer l.bedWarsMu.Unlock()
 		if err := l.prepareBedWarsProcess(accountKey, match); err != nil {
-			logFile.Close()
-			return &models.ApiResponse{Success: false, Error: err.Error()}
+			return failOpen(LaunchStagePreparing, err)
 		}
 		if !match.Expires.After(time.Now()) {
-			logFile.Close()
-			return &models.ApiResponse{Success: false, Error: "the BedWars join request expired; use rejoin in again"}
+			return failOpen(LaunchStagePreparing, errors.New("the BedWars join request expired; use rejoin in again"))
 		}
 		tracked = &bedWarsProcess{
 			done: make(chan struct{}), targets: targets, port: config.JoinPort, groupID: match.GroupID,
@@ -2111,8 +2157,7 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 	}
 
 	if err := cmd.Start(); err != nil {
-		logFile.Close()
-		return &models.ApiResponse{Success: false, Error: fmt.Sprintf("start game: %v", err)}
+		return failOpen(LaunchStageStartFailed, fmt.Errorf("start game: %w", err))
 	}
 	if tracked != nil {
 		tracked.process = cmd.Process
@@ -2146,7 +2191,10 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 			io.Copy(logFile, stderr)
 		}
 		<-stdoutDone
-		cmd.Wait()
+		// The single Wait for this process stays on this line (spec 0012 §8):
+		// its return value is the only exit status the diagnostic reads, and no
+		// second waiter or blocking collect is introduced.
+		waitErr := cmd.Wait()
 		if tracked != nil {
 			close(tracked.done)
 			l.bedWarsMu.Lock()
@@ -2155,15 +2203,17 @@ func (l *LauncherService) launchGame(config models.LauncherConfig, version *mode
 			}
 			l.bedWarsMu.Unlock()
 		}
-		fmt.Fprintf(logFile, "\n# Process exited\n")
+		exit := classifyExit(waitErr)
+		fmt.Fprintf(logFile, "\n# Process exited (%s)\n", exit.text)
+		l.FinishLaunch(trace, waitErr)
 	}()
 
 	return &models.ApiResponse{
 		Success: true,
 		Data: map[string]interface{}{
-			"pid":      cmd.Process.Pid,
-			"args":     args,
-			"log_path": logPath,
+			"pid":       cmd.Process.Pid,
+			"log_path":  logPath,
+			"launch_id": trace.ID,
 		},
 	}
 }
@@ -2181,18 +2231,6 @@ func streamLines(w io.Writer, r io.Reader, source string, logCallback func(sourc
 		fmt.Fprintln(w, line)
 		logCallback(source, line)
 	}
-}
-
-// shellQuote quotes an argument for the log file so the recorded command can
-// be re-run safely. Single-quote and escape embedded single quotes.
-func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	if !strings.ContainsAny(s, " \t\n\"'\\$`&;|*?<>()[]{}#~!") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // ==================== Launcher Config Persistence ====================
