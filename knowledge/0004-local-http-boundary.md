@@ -211,10 +211,10 @@ After the migration landed, the owner decided a second round of reductions:
   `app.go:L19-L22 fp=9478e1c6 ~ ADR-0004: the frontend reaches the backend exclusively` (boundary note); `main.go::main` (`wails.Run` with the asset
   server and bindings only).
 - Binding surface: `bindings.go` (every bound method; the event-contract
-  comment at `bindings.go:L11-L36 fp=27951c0c ~ Streaming (live launch logs, download progress) `); `main.go::main` (Bind); generated bindings
+  comment at `bindings.go:L11-L36 fp=5c649e7b ~ Streaming (live launch logs, download progress) `); `main.go::main` (Bind); generated bindings
   are not committed (`.gitignore`, `frontend/wailsjs/`).
 - Event contract consumers: `bindings.go::emit` (`EventsEmit` wrapper),
-  `frontend/src/components/HomeView.tsx:L132-L132 fp=a3f3f8ec ~ EventsOff('launcher:log');` (`launcher:log`),
+  `frontend/src/components/HomeView.tsx:L132-L132 fp=6a92ab99 ~ EventsOff('launcher:log');` (`launcher:log`),
   `frontend/src/components/SettingsView.tsx:L132-L132 fp=85880a54 ~ useEffect(() => EventsOn('download:progress', (payload: {`
   (`download:progress`); the same contract text lived in the pre-rewrite README's
   binding table at `README.md:L111-L120 @ 5e69ca1`.
