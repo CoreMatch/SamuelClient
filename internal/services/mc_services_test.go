@@ -499,6 +499,8 @@ const testAssetHash = "abababababababababababababababab"
 func installFixtures(t *testing.T, jarStatus int) (*httptest.Server, *recordingMux) {
 	t.Helper()
 
+	nativesZip := nativeZipFixture(t)
+
 	versionJSON := fmt.Sprintf(`{
 		"id": %q,
 		"mainClass": "net.minecraft.client.main.Main",
@@ -517,13 +519,13 @@ func installFixtures(t *testing.T, jarStatus int) (*httptest.Server, *recordingM
 				"downloads": {
 					"artifact": {"path": "com/example/natives/1.0/natives-1.0.jar", "url": "https://libraries.minecraft.net/com/example/natives/1.0/natives-1.0.jar", "sha1": "n1", "size": 3},
 					"classifiers": {
-						"natives-linux": {"path": "com/example/natives/1.0/natives-1.0-linux.jar", "url": "https://libraries.minecraft.net/com/example/natives/1.0/natives-1.0-linux.jar", "sha1": "n2", "size": 100}
+						"natives-linux": {"path": "com/example/natives/1.0/natives-1.0-linux.jar", "url": "https://libraries.minecraft.net/com/example/natives/1.0/natives-1.0-linux.jar", "sha1": "n2", "size": %d}
 					}
 				}
 			}
 		],
 		"type": "release"
-	}`, testVersionID)
+	}`, testVersionID, len(nativesZip))
 
 	manifest := fmt.Sprintf(`{
 		"latest": {"release": %q},
@@ -550,7 +552,7 @@ func installFixtures(t *testing.T, jarStatus int) (*httptest.Server, *recordingM
 		io.WriteString(w, "nat")
 	})
 	rec.Handle("/maven/com/example/natives/1.0/natives-1.0-linux.jar", func(w http.ResponseWriter, r *http.Request) {
-		w.Write(nativeZipFixture(t))
+		w.Write(nativesZip)
 	})
 	rec.Handle("/v1/assets/5.json", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"objects": {"minecraft/sounds/one.ogg": {"hash": %q, "size": 5}}}`, testAssetHash)
@@ -912,9 +914,10 @@ func TestDownloadNativesExtractsOnlyNativeFiles(t *testing.T) {
 		t.Skipf("fixture provides natives-linux only; GOOS=%s", runtime.GOOS)
 	}
 
+	nativesZip := nativeZipFixture(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/maven/natives-linux.jar" {
-			w.Write(nativeZipFixture(t))
+			w.Write(nativesZip)
 			return
 		}
 		http.NotFound(w, r)
@@ -927,7 +930,7 @@ func TestDownloadNativesExtractsOnlyNativeFiles(t *testing.T) {
 		Name: "com.example:natives:1.0",
 		Downloads: BMCLLibraryDownloads{
 			Classifiers: map[string]BMCLArtifact{
-				"natives-linux": {Path: "natives-linux.jar", URL: "https://libraries.minecraft.net/natives-linux.jar", Size: 100},
+				"natives-linux": {Path: "natives-linux.jar", URL: "https://libraries.minecraft.net/natives-linux.jar", Size: int64(len(nativesZip))},
 			},
 		},
 	}}
@@ -935,6 +938,9 @@ func TestDownloadNativesExtractsOnlyNativeFiles(t *testing.T) {
 	var progressNames []string
 	result := svc.DownloadNatives(context.Background(), libs, nativesDir, func(name string, downloaded, total int64) {
 		progressNames = append(progressNames, name)
+		if downloaded != total {
+			t.Errorf("natives progress for %s = %d/%d, want the archive to finish at 100%%", name, downloaded, total)
+		}
 	})
 	if !result.Success {
 		t.Fatalf("DownloadNatives failed: %s", result.Error)
@@ -991,21 +997,18 @@ func TestShouldDownloadLibraryRules(t *testing.T) {
 	}
 }
 
-// DownloadNatives has continue-semantics: libraries without a matching
-// classifier, failed downloads or corrupt zips are skipped without failing
-// the whole stage.
+// Libraries without a classifier for the running OS are not applicable at all:
+// DownloadNatives must not even request them and must not fail the stage.
+// Transfer and extraction failures are the opposite case and are aggregated
+// into a real error (see TestDownloadNativesPropagatesTransferAndExtractionErrors).
 func TestDownloadNativesSkipsUnusableEntries(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("classifier selection is OS specific; GOOS=%s", runtime.GOOS)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/maven/corrupt.jar":
-			io.WriteString(w, "this is not a zip")
-		default:
-			http.NotFound(w, r)
-		}
+		t.Errorf("inapplicable classifier must not be requested: %s", r.URL.Path)
+		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -1014,12 +1017,9 @@ func TestDownloadNativesSkipsUnusableEntries(t *testing.T) {
 		{Name: "wrong-classifier", Downloads: BMCLLibraryDownloads{
 			Classifiers: map[string]BMCLArtifact{"natives-windows": {URL: srv.URL + "/maven/win.jar", Size: 1}},
 		}},
-		{Name: "corrupt-zip", Downloads: BMCLLibraryDownloads{
-			Classifiers: map[string]BMCLArtifact{"natives-linux": {URL: srv.URL + "/maven/corrupt.jar", Size: 17}},
-		}},
-		{Name: "missing-zip", Downloads: BMCLLibraryDownloads{
-			Classifiers: map[string]BMCLArtifact{"natives-linux": {URL: srv.URL + "/maven/missing.jar", Size: 1}},
-		}},
+		{Name: "excluded-by-rules", Downloads: BMCLLibraryDownloads{
+			Classifiers: map[string]BMCLArtifact{nativesClassifier(): {URL: srv.URL + "/maven/macos.jar", Size: 1}},
+		}, Rules: []BMCLRule{{Action: "allow", OS: &BMCLOS{Name: "windows"}}}},
 	}
 
 	nativesDir := filepath.Join(t.TempDir(), "natives")
@@ -1028,7 +1028,7 @@ func TestDownloadNativesSkipsUnusableEntries(t *testing.T) {
 		progressCalls++
 	})
 	if !result.Success {
-		t.Fatalf("DownloadNatives must succeed despite unusable entries: %s", result.Error)
+		t.Fatalf("DownloadNatives must succeed despite inapplicable entries: %s", result.Error)
 	}
 	if progressCalls != 0 {
 		t.Errorf("progress calls = %d, want none for skipped entries", progressCalls)

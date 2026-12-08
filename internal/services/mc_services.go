@@ -649,9 +649,25 @@ func (b *BMCLAPIService) DownloadFile(ctx context.Context, url, destPath string,
 	return b.downloadToFile(ctx, url, destPath, fileVerify{size: expectedSize}, progressCallback)
 }
 
-// DownloadLibraries downloads all required libraries
+// DownloadLibraries downloads all required libraries.
 // BMCLAPI: https://libraries.minecraft.net/ -> https://bmclapi2.bangbang93.com/maven
+//
+// A library is only treated as already installed when the file on disk is a
+// regular file of the recorded length, so a leftover from a crash can no longer
+// be skipped forever. Every failure is reported, not just the last one.
 func (b *BMCLAPIService) DownloadLibraries(ctx context.Context, libraries []BMCLLibrary, libsDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	return b.downloadLibraries(ctx, libraries, libsDir, false, progressCallback)
+}
+
+// DownloadLibrariesVerified is the explicit-completion variant of
+// DownloadLibraries: on top of the length check it compares the recorded SHA-1
+// for every library the manifest pins one, which is what lets a repair replace a
+// corrupted dependency instead of skipping it because the name exists.
+func (b *BMCLAPIService) DownloadLibrariesVerified(ctx context.Context, libraries []BMCLLibrary, libsDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	return b.downloadLibraries(ctx, libraries, libsDir, true, progressCallback)
+}
+
+func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCLLibrary, libsDir string, verifyHashes bool, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
 	// Progress is cumulative across the whole stage: total is the byte sum of
 	// every applicable library and downloaded grows as each one completes, so
 	// the bar advances 0->100 instead of reporting (size, size) == 100% for
@@ -664,40 +680,46 @@ func (b *BMCLAPIService) DownloadLibraries(ctx context.Context, libraries []BMCL
 	}
 
 	var downloaded int64
-	var lastErr error
+	var failures []string
 	for _, lib := range libraries {
 		// A cancelled install stops the loop before the next file.
 		if ctx.Err() != nil {
 			return &models.ApiResponse{Success: false, Error: cancelled(ctx, ctx.Err()).Error()}
 		}
 		if !shouldDownloadLibrary(lib) {
-			continue
+			continue // the recipe says this artifact does not apply here
 		}
 
 		artifact := lib.Downloads.Artifact
-		url := b.rewriteGameURL(artifact.URL)
 
 		parts := strings.Split(lib.Name, ":")
 		if len(parts) != 3 {
-			continue
+			continue // not a maven coordinate, so there is no path to write to
 		}
 		group := strings.ReplaceAll(parts[0], ".", "/")
 		artifactPath := filepath.Join(libsDir, group, parts[1], parts[2], parts[1]+"-"+parts[2]+".jar")
 
-		if _, err := os.Stat(artifactPath); err == nil {
+		verify := fileVerify{size: artifact.Size, sha1: artifact.SHA1}
+		if artifactOnDisk(artifactPath, verify, verifyHashes) {
 			downloaded += artifact.Size
-			continue // Already exists
+			continue // already satisfied on disk
 		}
 
-		result := b.DownloadFile(ctx, url, artifactPath, artifact.Size, nil)
+		url := b.rewriteGameURL(artifact.URL)
+		if url == "" {
+			failures = append(failures, fmt.Sprintf("%s: the recipe has no download url", lib.Name))
+			continue
+		}
+
+		result := b.DownloadFileVerified(ctx, url, artifactPath, artifact, nil)
 		if !result.Success {
-			lastErr = fmt.Errorf("failed to download %s: %s", lib.Name, result.Error)
 			// A cancellation must not be swallowed by the continue-on-error
 			// library semantics: abort immediately.
 			if ctx.Err() != nil {
 				return &models.ApiResponse{Success: false, Error: cancelled(ctx, ctx.Err()).Error()}
 			}
-			continue // Try next library instead of failing completely
+			failures = append(failures, fmt.Sprintf("failed to download %s: %s", lib.Name, result.Error))
+			continue // try the remaining libraries instead of failing the stage
 		}
 
 		downloaded += artifact.Size
@@ -706,8 +728,8 @@ func (b *BMCLAPIService) DownloadLibraries(ctx context.Context, libraries []BMCL
 		}
 	}
 
-	if lastErr != nil {
-		return &models.ApiResponse{Success: false, Error: lastErr.Error()}
+	if len(failures) > 0 {
+		return &models.ApiResponse{Success: false, Error: aggregateFailures("library", failures)}
 	}
 	return &models.ApiResponse{Success: true}
 }
@@ -1172,30 +1194,40 @@ func findForgeVersionDir(versionsRoot, mcVersion string) (id, dir string, found 
 	return "", "", false
 }
 
-// DownloadNatives downloads native libraries for the current platform
-func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLibrary, nativesDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
-	// Determine native classifier based on OS
-	classifier := ""
+// nativesClassifier is the maven classifier holding the native files for the
+// platform the launcher runs on; empty means this platform ships none.
+func nativesClassifier() string {
 	switch runtime.GOOS {
 	case "windows":
-		classifier = "natives-windows"
+		return "natives-windows"
 	case "darwin":
-		classifier = "natives-macos"
+		return "natives-macos"
 	case "linux":
-		classifier = "natives-linux"
+		return "natives-linux"
 	}
+	return ""
+}
+
+// DownloadNatives downloads native libraries for the current platform.
+//
+// Every transfer, extraction and cleanup error is reported: an archive the recipe
+// requires on this platform can no longer be skipped silently while the stage
+// still claims success (§7 E2.3).
+func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLibrary, nativesDir string, progressCallback func(name string, downloaded, total int64)) *models.ApiResponse {
+	classifier := nativesClassifier()
 
 	// Progress is cumulative across the natives applicable on this OS, so the
 	// bar advances 0->100 rather than reporting 100% for every single file.
 	var total int64
 	if classifier != "" {
 		for _, lib := range libraries {
-			if artifact, ok := lib.Downloads.Classifiers[classifier]; ok {
+			if artifact, ok := lib.Downloads.Classifiers[classifier]; ok && shouldDownloadLibrary(lib) {
 				total += artifact.Size
 			}
 		}
 	}
 	var downloaded int64
+	var failures []string
 
 	for _, lib := range libraries {
 		// A cancelled install stops the loop before the next native.
@@ -1203,52 +1235,45 @@ func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLi
 			return &models.ApiResponse{Success: false, Error: cancelled(ctx, ctx.Err()).Error()}
 		}
 		if len(lib.Downloads.Classifiers) == 0 || classifier == "" {
-			continue
+			continue // this library ships no native for this platform
+		}
+		if !shouldDownloadLibrary(lib) {
+			continue // the recipe excludes it by rules
 		}
 
 		artifact, ok := lib.Downloads.Classifiers[classifier]
 		if !ok {
-			continue
+			continue // no native for this platform in this archive
 		}
 
 		url := b.rewriteGameURL(artifact.URL)
+		if url == "" {
+			failures = append(failures, fmt.Sprintf("%s: the recipe has no native download url", lib.Name))
+			continue
+		}
 
-		// Extract the native jar
-		resp, err := b.getCtx(ctx, url)
+		// The archive is only an input: it is staged inside nativesDir (same
+		// volume as the published native files), verified against the recorded
+		// size and hash, and removed once extracted.
+		tmpPath, err := b.downloadToStaging(ctx, url, nativesDir, "native-*.jar", fileVerify{size: artifact.Size, sha1: artifact.SHA1})
 		if err != nil {
 			if ctx.Err() != nil {
 				return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
 			}
+			failures = append(failures, fmt.Sprintf("failed to download %s: %v", lib.Name, err))
 			continue
 		}
 
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			continue
-		}
-
-		// Create temp file
-		tmpFile, err := os.CreateTemp("", "native-*.jar")
-		if err != nil {
-			resp.Body.Close()
-			continue
-		}
-		tmpPath := tmpFile.Name()
-
-		_, err = io.Copy(tmpFile, resp.Body)
-		tmpFile.Close()
-		resp.Body.Close()
-
-		if err != nil {
+		if err := extractNatives(ctx, tmpPath, nativesDir); err != nil {
 			os.Remove(tmpPath)
+			if ctx.Err() != nil {
+				return &models.ApiResponse{Success: false, Error: cancelled(ctx, err).Error()}
+			}
+			failures = append(failures, fmt.Sprintf("failed to extract %s: %v", lib.Name, err))
 			continue
 		}
-
-		// Extract native files
-		err = b.extractNatives(tmpPath, nativesDir)
-		os.Remove(tmpPath)
-
-		if err != nil {
+		if err := os.Remove(tmpPath); err != nil {
+			failures = append(failures, fmt.Sprintf("failed to clean up the natives archive for %s: %v", lib.Name, err))
 			continue
 		}
 
@@ -1258,19 +1283,26 @@ func (b *BMCLAPIService) DownloadNatives(ctx context.Context, libraries []BMCLLi
 		}
 	}
 
+	if len(failures) > 0 {
+		return &models.ApiResponse{Success: false, Error: aggregateFailures("native", failures)}
+	}
 	return &models.ApiResponse{Success: true}
 }
 
-// extractNatives extracts native libraries from a jar file
-func (b *BMCLAPIService) extractNatives(jarPath, destDir string) error {
+// extractNatives publishes the platform native files a natives jar carries.
+//
+// Each entry goes through the staging pipeline, so a native lands by atomic
+// rename and an error from the open, read, write, length or close of any entry
+// aborts the archive instead of being dropped on the floor.
+func extractNatives(ctx context.Context, jarPath, destDir string) error {
 	r, err := zip.OpenReader(jarPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("open natives archive: %w", err)
 	}
 	defer r.Close()
 
 	if err := os.MkdirAll(destDir, 0755); err != nil {
-		return err
+		return fmt.Errorf("create %s: %w", destDir, err)
 	}
 
 	for _, f := range r.File {
@@ -1289,18 +1321,17 @@ func (b *BMCLAPIService) extractNatives(jarPath, destDir string) error {
 
 		rc, err := f.Open()
 		if err != nil {
-			continue
+			return fmt.Errorf("open %s: %w", f.Name, err)
 		}
 
-		destFile, err := os.Create(destPath)
+		_, err = writeVerifiedStream(ctx, rc, int64(f.UncompressedSize64), destPath, fileVerify{size: int64(f.UncompressedSize64)}, nil)
+		closeErr := rc.Close()
 		if err != nil {
-			rc.Close()
-			continue
+			return fmt.Errorf("extract %s: %w", f.Name, err)
 		}
-
-		io.Copy(destFile, rc)
-		destFile.Close()
-		rc.Close()
+		if closeErr != nil {
+			return fmt.Errorf("close %s: %w", f.Name, closeErr)
+		}
 	}
 
 	return nil
@@ -1420,7 +1451,10 @@ func (b *BMCLAPIService) InstallVersion(ctx context.Context, versionID, gameDir 
 	if progress != nil {
 		jarProgress = func(downloaded, total int64) { progress("jar", versionID+".jar", downloaded, total) }
 	}
-	jarDownload := b.DownloadFile(ctx, jarURL, jarPath, jarSize, jarProgress)
+	// The manifest publishes the client jar under its content hash, so the
+	// recorded SHA-1 is authoritative and is enforced on top of the size.
+	jarSHA1, _ := jarData["sha1"].(string)
+	jarDownload := b.DownloadFileVerified(ctx, jarURL, jarPath, BMCLArtifact{URL: jarURL, SHA1: jarSHA1, Size: jarSize}, jarProgress)
 	if !jarDownload.Success {
 		return fail(jarDownload)
 	}

@@ -73,32 +73,20 @@ func assetOnDisk(path string, size int64) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() == size
 }
 
-func (b *BMCLAPIService) downloadAssetObject(ctx context.Context, url, path string, size int64) error {
+// downloadAssetObject fetches one content-addressed object. The bytes land in a
+// staging file inside the object directory and are published by rename only once
+// the length and the SHA-1 the index names them under both check out.
+func (b *BMCLAPIService) downloadAssetObject(ctx context.Context, url, path, objectHash string, size int64) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 	return b.getAsset(ctx, url, func(body io.Reader) error {
-		file, err := os.CreateTemp(dir, ".asset-*")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(file.Name())
-		n, copyErr := io.Copy(file, body)
-		closeErr := file.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		if n != size {
-			return fmt.Errorf("expected %d bytes, received %d", size, n)
-		}
-		if err := os.Rename(file.Name(), path); err != nil && !assetOnDisk(path, size) {
-			return err
-		}
-		return nil
+		// Objects are content-addressed: the file name is the SHA-1 the index
+		// declares, so that hash is a trustworthy publish check and bytes can
+		// never land under an index they do not match.
+		_, err := writeVerifiedStream(ctx, body, size, path, fileVerify{size: size, sha1: objectHash}, nil)
+		return err
 	})
 }
 
@@ -127,8 +115,8 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 	}
 
 	type job struct {
-		name, path, relativeURL string
-		size                    int64
+		name, path, relativeURL, hash string
+		size                          int64
 	}
 	var pending []job
 	var total, downloaded int64
@@ -151,7 +139,7 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 			downloaded += obj.Size
 			continue
 		}
-		pending = append(pending, job{name, path, "/" + subDir + "/" + obj.Hash, obj.Size})
+		pending = append(pending, job{name, path, "/" + subDir + "/" + obj.Hash, obj.Hash, obj.Size})
 	}
 
 	workCtx, stop := context.WithCancelCause(ctx)
@@ -167,7 +155,7 @@ func (b *BMCLAPIService) DownloadAssets(ctx context.Context, assetIndex *BMCLAss
 					return
 				}
 				task := pending[i]
-				if err := b.downloadAssetObject(workCtx, b.assetURL(task.relativeURL), task.path, task.size); err != nil {
+				if err := b.downloadAssetObject(workCtx, b.assetURL(task.relativeURL), task.path, task.hash, task.size); err != nil {
 					stop(fmt.Errorf("failed to download asset %s (%s): %w", task.name, task.relativeURL, err))
 					return
 				}

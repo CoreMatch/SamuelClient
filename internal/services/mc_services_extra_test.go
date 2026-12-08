@@ -195,9 +195,9 @@ func TestDownloadAssetsProgressIsCumulative(t *testing.T) {
 		hash string
 		size int
 	}{
-		{strings.Repeat("a", 40), 2},
-		{strings.Repeat("b", 40), 3},
-		{strings.Repeat("c", 40), 5},
+		{wantSHA1("xx"), 2},
+		{wantSHA1("xxx"), 3},
+		{wantSHA1("xxxxx"), 5},
 	}
 	mux := http.NewServeMux()
 	var index strings.Builder
