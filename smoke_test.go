@@ -24,6 +24,14 @@ import (
 
 const smokeVersionID = "1.99-smoke"
 
+// Synthetic session material. Spec 0012 §8 requires these to reach the game and
+// to be absent from the launch log and the clipboard summary, so the test needs
+// one name for each value rather than scattered literals.
+const (
+	smokeAccess = "smoke-access-token-4f9a1c"
+	smokeClient = "smoke-client-token-8b2d"
+)
+
 // smokeAssetHash is the 32-hex-char object hash served by fakeBMCLAPI;
 // assets land under assets/objects/<first two chars>/<hash>.
 const smokeAssetHash = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
@@ -107,15 +115,19 @@ func fakeBMCLAPI(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// fakeJava writes a shell script that stands in for the java binary: it
-// prints one stdout and one stderr line, then exits.
+// fakeJava writes a shell script that stands in for the java binary: it records
+// the argv it was handed, prints one stdout and one stderr line, then exits.
+// The argv dump is how the smoke test proves the game really receives its
+// credentials while nothing sensitive reaches the launch log (spec 0012 §8).
 func fakeJava(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skipf("fake java is a shell script; GOOS=%s", runtime.GOOS)
 	}
-	script := "#!/bin/sh\necho 'smoke-boot-line'\necho 'smoke-stderr-line' >&2\nexit 0\n"
-	path := filepath.Join(t.TempDir(), "java")
+	dir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s\\0' \"$@\" > '" + dir + "/argv.bin'\n" +
+		"echo 'smoke-boot-line'\necho 'smoke-stderr-line' >&2\nexit 0\n"
+	path := filepath.Join(dir, "java")
 	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
 		t.Fatalf("write fake java: %v", err)
 	}
@@ -165,16 +177,19 @@ func TestSmokeLoginInstallLaunch(t *testing.T) {
 
 	// 3. Launch with the fake java. The hrpauth auth type also exercises the
 	//    pre-launch metadata prefetch against fakeHRPAuth.
+	javaPath := fakeJava(t)
 	launch := app.LaunchGame(LaunchGameRequest{
-		VersionID:   smokeVersionID,
-		VersionType: "release",
-		Username:    "SmokePlayer",
-		UUID:        "p-smoke",
-		AccessToken: "smoke-access",
-		ClientToken: "smoke-client",
-		AuthType:    "hrpauth",
-		GameDir:     gameDir,
-		JavaPath:    fakeJava(t),
+		VersionID:     smokeVersionID,
+		VersionType:   "release",
+		Username:      "SmokePlayer",
+		UUID:          "p-smoke",
+		AccessToken:   smokeAccess,
+		ClientToken:   smokeClient,
+		AuthType:      "hrpauth",
+		GameDir:       gameDir,
+		JavaPath:      javaPath,
+		LoaderType:    "fabric",
+		LoaderVersion: "0.14.21",
 	})
 	if !launch.Success {
 		t.Fatalf("LaunchGame failed: %s", launch.Error)
@@ -190,6 +205,16 @@ func TestSmokeLoginInstallLaunch(t *testing.T) {
 	logPath, _ := data["log_path"].(string)
 	if logPath == "" {
 		t.Fatal("log_path missing from LaunchGame payload")
+	}
+	// Slice F (spec 0012 §8): the response identifies the attempt, and it is the
+	// only way the frontend correlates the later exit event. The raw argv is no
+	// longer part of the payload because it carries the access token.
+	launchID, _ := data["launch_id"].(string)
+	if launchID == "" {
+		t.Fatal("launch_id missing from LaunchGame payload")
+	}
+	if _, leaked := data["args"]; leaked {
+		t.Errorf("LaunchGame payload exposes the launch argv: %#v", data["args"])
 	}
 
 	// 4. The detached fake-java process must run to completion; its output is
@@ -214,15 +239,97 @@ func TestSmokeLoginInstallLaunch(t *testing.T) {
 	if !strings.Contains(content, "# Process exited") {
 		t.Errorf("fake game process did not exit cleanly:\n%s", content)
 	}
-	// The recorded launch command must carry the launch arguments (values may
-	// be single-quoted by shellQuote).
-	if !strings.Contains(content, "--username") || !strings.Contains(content, "SmokePlayer") ||
-		!strings.Contains(content, "--accessToken") || !strings.Contains(content, "smoke-access") {
-		t.Errorf("launch command in log lacks game args:\n%s", content)
+	// NO-LOG-CREDENTIALS (spec 0012 §8): the on-disk log must not contain the
+	// session credentials, because the recorded command line used to carry them.
+	for _, forbidden := range []string{smokeAccess, smokeClient, "--accessToken", "--userType"} {
+		if strings.Contains(content, forbidden) {
+			t.Errorf("launch log leaked %q:\n%s", forbidden, content)
+		}
+	}
+	// The log is still diagnostic: it names the attempt and the instance.
+	for _, want := range []string{"# launch_id: " + launchID, "# version: " + smokeVersionID, "# game_dir: " + gameDir} {
+		if !strings.Contains(content, want) {
+			t.Errorf("launch log missing %q:\n%s", want, content)
+		}
+	}
+	// The game itself received every credential-bearing argument: read them
+	// from the argv the fake java dumped, never from the log.
+	argvRaw, err := os.ReadFile(filepath.Join(filepath.Dir(javaPath), "argv.bin"))
+	if err != nil {
+		t.Fatalf("read fake java argv dump: %v", err)
+	}
+	argv := string(argvRaw)
+	if !strings.Contains(argv, "--username") || !strings.Contains(argv, "SmokePlayer") ||
+		!strings.Contains(argv, "--accessToken") || !strings.Contains(argv, smokeAccess) {
+		t.Errorf("fake java did not receive the launch arguments:\n%s", argv)
 	}
 	// The hrpauth launch must inject the bundled authlib-injector agent
 	// (ADR-0009) pointed at the built-in HRPAuth endpoint.
-	if !strings.Contains(content, "-javaagent:") || !strings.Contains(content, "authlib-injector.jar="+authSrv.URL) {
-		t.Errorf("launch command in log lacks the bundled authlib-injector agent:\n%s", content)
+	if !strings.Contains(argv, "-javaagent:") || !strings.Contains(argv, "authlib-injector.jar="+authSrv.URL) {
+		t.Errorf("fake java did not receive the bundled authlib-injector agent:\n%s", argv)
 	}
+
+	// 5. The diagnostic summary for this launch id must describe the instance,
+	// report the real exit code, and be safe to copy (spec 0012 §8).
+	var diag services.LaunchDiagnostics
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if rec, ok := launchDiagnostic(app, launchID); ok && rec.Stage == services.LaunchStageExited {
+			diag = rec
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if diag.LaunchID != launchID {
+		t.Fatalf("no exited diagnostic for launch %s: %+v", launchID, diag)
+	}
+	if diag.Version != smokeVersionID {
+		t.Errorf("diagnostic version = %q, want %q", diag.Version, smokeVersionID)
+	}
+	if want := filepath.Base(gameDir); diag.Instance != want {
+		t.Errorf("diagnostic instance = %q, want the game dir base %q", diag.Instance, want)
+	}
+	if diag.ExitCode == nil || *diag.ExitCode != 0 {
+		t.Errorf("diagnostic exit = %+v, want code 0", diag)
+	}
+	if diag.OS != runtime.GOOS {
+		t.Errorf("diagnostic os = %q, want %q", diag.OS, runtime.GOOS)
+	}
+	summary := app.CopyLaunchSummary(launchID)
+	if !summary.Success {
+		t.Fatalf("CopyLaunchSummary: %s", summary.Error)
+	}
+	text, _ := summary.Data.(string)
+	for _, want := range []string{"launch_id: " + launchID, "stage: exited", "exit: code 0", "version: " + smokeVersionID} {
+		if !strings.Contains(text, want) {
+			t.Errorf("summary missing %q:\n%s", want, text)
+		}
+	}
+	if !strings.Contains(text, "loader: fabric 0.14.21") {
+		t.Errorf("summary lacks the loader field:\n%s", text)
+	}
+	for _, forbidden := range []string{smokeAccess, smokeClient, gameDir, "--accessToken"} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("summary is unsafe to copy, it contains %q:\n%s", forbidden, text)
+		}
+	}
+}
+
+// launchDiagnostic reads one sanitized launch summary back through the binding
+// surface.
+func launchDiagnostic(app *App, launchID string) (services.LaunchDiagnostics, bool) {
+	resp := app.GetLaunchDiagnostics()
+	if !resp.Success {
+		return services.LaunchDiagnostics{}, false
+	}
+	records, ok := resp.Data.([]services.LaunchDiagnostics)
+	if !ok {
+		return services.LaunchDiagnostics{}, false
+	}
+	for _, rec := range records {
+		if rec.LaunchID == launchID {
+			return rec, true
+		}
+	}
+	return services.LaunchDiagnostics{}, false
 }

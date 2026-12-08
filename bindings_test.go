@@ -1041,6 +1041,77 @@ func TestLaunchGameJoinTargetPreflight(t *testing.T) {
 	}
 }
 
+// TestLaunchGameDiagnosticsBinding is the binding surface of slice F
+// (spec 0012 §8): a launch that dies in the check phase is still attributed to
+// its instance, reports no exit code, and its clipboard summary is built only
+// from the sanitized fields.
+func TestLaunchGameDiagnosticsBinding(t *testing.T) {
+	app := newTestApp()
+	gameDir := t.TempDir()
+
+	result := app.LaunchGame(LaunchGameRequest{
+		VersionID:     "1.99-never-installed",
+		Username:      "u",
+		UUID:          "id",
+		AccessToken:   "binding-token-9d1c",
+		ClientToken:   "binding-client-4a7f",
+		AuthType:      "microsoft",
+		GameDir:       gameDir,
+		JavaPath:      filepath.Join(gameDir, "bin", "java"),
+		LoaderType:    "fabric",
+		LoaderVersion: "0.14.21",
+	})
+	if result.Success {
+		t.Fatalf("LaunchGame succeeded for an instance with no profile: %+v", result)
+	}
+
+	records, ok := app.GetLaunchDiagnostics().Data.([]services.LaunchDiagnostics)
+	if !ok || len(records) == 0 {
+		t.Fatalf("GetLaunchDiagnostics = %+v, want a non-empty diary", app.GetLaunchDiagnostics().Data)
+	}
+	rec := records[0]
+	if rec.Version != "1.99-never-installed" {
+		t.Errorf("version = %q, want the requested instance", rec.Version)
+	}
+	if want := filepath.Base(gameDir); rec.Instance != want {
+		t.Errorf("instance = %q, want the game dir base %q", rec.Instance, want)
+	}
+	if rec.Stage != services.LaunchStagePreparing {
+		t.Errorf("stage = %q, want %q", rec.Stage, services.LaunchStagePreparing)
+	}
+	if rec.ExitCode != nil || rec.ExitKind != services.ExitKindNone {
+		t.Errorf("a launch that never started reports %+v, want no exit code", rec)
+	}
+	if strings.TrimSpace(rec.Reason) == "" {
+		t.Error("check-phase failure carries no readable reason")
+	}
+	if rec.Loader != "fabric 0.14.21" {
+		t.Errorf("loader = %q, want fabric 0.14.21", rec.Loader)
+	}
+
+	summary := app.CopyLaunchSummary(rec.LaunchID)
+	if !summary.Success {
+		t.Fatalf("CopyLaunchSummary: %s", summary.Error)
+	}
+	text := summary.Data.(string)
+	for _, want := range []string{"launch_id: " + rec.LaunchID, "stage: preparing", "exit: not started", "loader: fabric 0.14.21"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("summary missing %q:\n%s", want, text)
+		}
+	}
+	for _, forbidden := range []string{"binding-token-9d1c", "binding-client-4a7f", gameDir} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("summary contains %q, which is not safe to copy:\n%s", forbidden, text)
+		}
+	}
+
+	// An unknown id fails readably instead of inventing a summary.
+	missing := app.CopyLaunchSummary("ffffffffffffffff")
+	if missing.Success {
+		t.Error("CopyLaunchSummary accepted an unknown launch id")
+	}
+}
+
 // ==================== match handoff bindings ====================
 
 func handoffFixture() *interop.HandoffPayload {
