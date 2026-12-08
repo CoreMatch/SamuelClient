@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"syscall"
 	"time"
 )
 
@@ -122,22 +120,13 @@ func ReadDiscovery(app string) (*DiscoveryFile, error) {
 	return &doc, nil
 }
 
-// PidAlive reports whether pid refers to a running process (Linux /proc
-// check; on other platforms it falls back to signal 0 probing via os).
+// PidAlive reports whether pid refers to a running process. The probe itself is
+// platform specific (see pid_unix.go and pid_windows.go): POSIX signal 0 has no
+// meaning on Windows, where os.FindProcess always succeeds and Signal() refuses
+// everything but Kill, so a Windows host needs the kernel32 handle probe.
 func PidAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid))); err == nil {
-		return true
-	}
-	// Non-Linux fallback: process existence probe.
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	// Signal 0 probes without delivering; EPERM means "exists but not ours",
-	// which still counts as alive for staleness purposes.
-	err = p.Signal(syscall.Signal(0))
-	return err == nil || os.IsPermission(err)
+	return pidAlive(pid)
 }
