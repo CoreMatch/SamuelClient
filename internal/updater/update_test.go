@@ -96,8 +96,14 @@ func TestSignedUpdateDownloadsAndVerifies(t *testing.T) {
 		t.Fatalf("final progress = %d", finalDownloaded)
 	}
 	info, err := os.Stat(staged)
-	if err != nil || info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("staged update is not executable: info=%v err=%v", info, err)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("staged update missing or not a file: info=%v err=%v", info, err)
+	}
+	// The executable bits are a POSIX idea; Windows has no mode bits (Chmod there
+	// only sets the read-only attribute), so +x cannot be observed on the staged
+	// file and the replacement is selected by the .exe name instead.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("staged update is not executable: info=%v", info)
 	}
 }
 
