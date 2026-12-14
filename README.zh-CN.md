@@ -23,6 +23,24 @@ SamuelClient 是一款 Minecraft 启动器，面向需要管理原版、Fabric �
 - [MatchCoreArena Client](https://github.com/CoreMatch/MatchCoreArena-Client) — 桌面匹配搭档
 - [Armorial](https://auth.mcnb.dev/) — 账号服务
 
+## 从源码构建
+
+使用 [go.mod](go.mod) 指定的 Go 工具链、[CI](.github/workflows/ci.yml) 使用的 Node.js 22，以及检出版本固定的 Wails。安装前端依赖前先初始化共享设计系统子模块。
+
+```bash
+git submodule update --init --recursive
+wails_version="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+go install "github.com/wailsapp/wails/v2/cmd/wails@$wails_version"
+mkdir -p frontend/dist
+touch frontend/dist/.gitkeep
+wails generate module
+(cd ha-ui && npm ci)
+(cd frontend && npm ci && npm run build && npm test)
+go test ./...
+```
+
+Go 接口变更后，重新生成绑定以更新 JavaScript 桥接层。打包桌面应用时安装[构建工作流](.github/workflows/ci.yml)列出的平台依赖，再运行 `wails build`。
+
 ## 兼容性与限制
 
 0.3.2 版仅提供 Linux amd64 与 Windows amd64 构建；不支持 macOS、NeoForge、Quilt 与 CurseForge 整合包。

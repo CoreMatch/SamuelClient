@@ -34,13 +34,9 @@ by any contract in that repository.
   `/home/lnb/Desktop/HA/MC-Contract/README.md`
   (Project Structure lists HRPAuth, HRPAuth-Yggdrasil-API, HASkinLib,
   WinnerProxy, HASkinProxy, Cascade, Armorial-WebUI).
-- Search of MC-Contract for this project returns no launcher contract:
-  `grep -i "samuelclient|samuel client|samuel"` matches only
-  `/home/lnb/Desktop/HA/MC-Contract/docs/dev/Cascade/README.md:L24-L24 fp=e789244f ~ - Backend side: `CoreMatch/Avalon`, `internal/ne`
-  (`SamuelCheston/RW-HPS`, an
-  author/other-project reference, unrelated); `grep -i launcher` returns zero
-  matches; "client" hits are unrelated contexts (Minecraft client, CSL client,
-  clientToken).
+- The historical MC-Contract search found a name match in the Rusted Warfare
+  documentation. The [Cascade integration overview](https://github.com/CoreMatch/MC-Contract/blob/main/docs/dev/Cascade/README.md) now identifies Avalon as its backend, which is separate from the Minecraft launcher.
+  `/home/lnb/Desktop/HA/MC-Contract/docs/dev/Cascade/README.md:L27-L28 fp=b92c10e9`.
 - External protocol references (authlib-injector/CSL) are kept as immutable
   external standards in MC-Contract
   `/home/lnb/Desktop/HA/MC-Contract/docs/references/`, not as launcher

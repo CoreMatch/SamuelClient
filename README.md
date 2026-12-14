@@ -23,6 +23,24 @@ SamuelClient is a Minecraft launcher for players managing vanilla, Fabric, and F
 - [MatchCoreArena Client](https://github.com/CoreMatch/MatchCoreArena-Client) — desktop matchmaking companion
 - [Armorial](https://auth.mcnb.dev/) — account services
 
+## Build from source
+
+Use the Go toolchain in [go.mod](go.mod), Node.js 22 as in [CI](.github/workflows/ci.yml), and the Wails version pinned by the checkout. Initialize the shared design-system submodule before installing frontend dependencies.
+
+```bash
+git submodule update --init --recursive
+wails_version="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+go install "github.com/wailsapp/wails/v2/cmd/wails@$wails_version"
+mkdir -p frontend/dist
+touch frontend/dist/.gitkeep
+wails generate module
+(cd ha-ui && npm ci)
+(cd frontend && npm ci && npm run build && npm test)
+go test ./...
+```
+
+The binding generation step refreshes the JavaScript bridge after Go API changes. For native packaging, install the platform dependencies listed in the [build workflow](.github/workflows/ci.yml) and run `wails build`.
+
 ## Compatibility and limits
 
 Version 0.3.2 provides Linux amd64 and Windows amd64 builds only. macOS, NeoForge, Quilt, and CurseForge modpacks are not supported.
