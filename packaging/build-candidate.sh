@@ -35,7 +35,7 @@ fi
 
 case "$format" in
     deb)
-        go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+        GOTOOLCHAIN=go1.27.5 go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
         desktop-file-validate packaging/rpm/samuel-client.desktop
         mkdir -p build/bin/deb
         export PACKAGE_VERSION="$version"
