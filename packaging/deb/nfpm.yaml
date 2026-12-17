@@ -1,0 +1,26 @@
+name: samuel-client
+arch: amd64
+platform: linux
+version: ${PACKAGE_VERSION}
+release: ${PACKAGE_RELEASE}
+section: games
+maintainer: Samuel <me@samuelcheston.com>
+description: Minecraft launcher for the MatchCore ecosystem
+homepage: https://github.com/CoreMatch/SamuelClient
+license: AGPL-3.0-only
+depends:
+  - libc6 (>= 2.39)
+  - libgtk-3-0t64
+  - libwebkit2gtk-4.1-0
+  - xdg-utils
+contents:
+  - src: build/bin/SamuelClient
+    dst: /usr/bin/samuel-client
+    file_info:
+      mode: 0755
+  - src: packaging/rpm/samuel-client.desktop
+    dst: /usr/share/applications/samuel-client.desktop
+  - src: brand/png/samuel-client-symbol-primary-color-256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/samuel-client.png
+  - src: LICENSE
+    dst: /usr/share/doc/samuel-client/copyright

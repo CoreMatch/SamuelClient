@@ -16,7 +16,7 @@ import (
 
 const updateEvent = "launcher:update"
 
-// Package releases set packageFormat at link time and update via the package manager.
+// Packaged builds set packageFormat at link time and replace the whole package when updating.
 var packageFormat = "portable"
 
 type UpdateStatus struct {
@@ -69,7 +69,7 @@ func (a *App) InstallUpdate() *models.ApiResponse {
 }
 
 func (a *App) startUpdateCheck() {
-	if packageFormat == "rpm" {
+	if packageFormat != "portable" {
 		return
 	}
 	executablePath, err := os.Executable()

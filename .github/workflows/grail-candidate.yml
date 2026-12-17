@@ -1,0 +1,72 @@
+name: Grail candidate packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    uses: ./.github/workflows/rpm.yml
+
+  desktop-packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            format: deb
+            artifact: samuel-client-deb-amd64
+            path: build/bin/deb/*.deb
+          - runner: macos-15-intel
+            format: app
+            artifact: samuel-client-macos-universal-unnotarized-test
+            path: build/bin/app/*.app.zip
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            ha-ui/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install Debian package and build dependencies
+        if: matrix.format == 'deb'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            desktop-file-utils libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Build and verify candidate package
+        env:
+          PACKAGE_FORMAT: ${{ matrix.format }}
+        run: bash packaging/build-candidate.sh "$PACKAGE_FORMAT"
+
+      - name: Test Debian package installation
+        if: matrix.format == 'deb'
+        run: |
+          sudo apt-get install -y ./build/bin/deb/*.deb
+          test -x /usr/bin/samuel-client
+          desktop-file-validate /usr/share/applications/samuel-client.desktop
+
+      - name: Label the macOS test build
+        if: matrix.format == 'app'
+        run: echo 'The universal macOS bundle is an ad hoc signed, unnotarized test build.' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.path }}
+          if-no-files-found: error
