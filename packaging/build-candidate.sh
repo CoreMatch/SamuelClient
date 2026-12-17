@@ -51,7 +51,7 @@ case "$format" in
         plutil -replace CFBundleVersion -string "$version" "$plist"
         plutil -replace CFBundleShortVersionString -string "$version" "$plist"
         plutil -lint "$plist"
-        lipo -verify_arch x86_64 arm64 "$bundle/Contents/MacOS/SamuelClient"
+        lipo "$bundle/Contents/MacOS/SamuelClient" -verify_arch x86_64 arm64
         codesign --force --sign - "$bundle"
         codesign --verify --strict "$bundle"
         mkdir -p build/bin/app
