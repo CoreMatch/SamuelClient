@@ -37,7 +37,7 @@ fi
 
 # Each canonical URL is keyed by platform. Include the format to distinguish
 # packages for the same OS and architecture and retain the file extension.
-"$grail" --base-url "$GRAIL_BASE_URL" --project samuel-client --channel candidate \
+"$grail" --base-url "$GRAIL_BASE_URL" --project samuel-client --channel ci \
     --version "test-${commit:0:12}-$run_id" --force \
     --builder "github-actions:$repo/actions/runs/$run_id" --commit "$commit" \
     --resource "${deb[0]##*/}:linux-amd64.deb:${deb[0]}" \
