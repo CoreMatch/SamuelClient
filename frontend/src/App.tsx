@@ -1,4 +1,4 @@
-import { DesktopLogout } from '../wailsjs/go/main/App';
+import { DesktopAccount, DesktopLogout, MinecraftProfiles } from '../wailsjs/go/main/App';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Asset, type AssetId } from '@ha/ui';
 import Warfare from './components/Warfare';
@@ -217,22 +217,34 @@ export default function App() {
   // installed version (game_version hint > current selection > first
   // complete install) and go straight into the match server. Failures keep
   // the handoff pending so the result is not lost.
-  const joinHandoff = useCallback(async (account: StoredAccount) => {
+  const joinHandoff = useCallback(async (account: StoredAccount | null) => {
     if (!handoff || launchPending.current) return;
     const bedWars = handoff.version === 2;
     if (bedWars && Date.parse(handoff.expires_at) <= Date.now()) {
       setJoinError(t('handoff.bedWarsExpired'));
       return;
     }
-    const normalize = (uuid: string) => uuid.replace(/-/g, '').toLowerCase();
-    if (bedWars && normalize(account.uuid) !== normalize(handoff.match.profile_uuid ?? '')) {
-      setJoinError(t('handoff.accountMismatch'));
-      return;
-    }
     launchPending.current = true;
     setJoiningMatch(true);
     setJoinError('');
     try {
+      // A room pins its own Minecraft profile. Resolve it against the live
+      // desktop owner without changing the player's ordinary Play selection.
+      if (bedWars) {
+        const owner = await DesktopAccount();
+        const assigned = handoff.match.profile_uuid?.replace(/-/g, '').toLowerCase();
+        const choices = owner && assigned ? await MinecraftProfiles(owner) : null;
+        const profile = choices?.profiles.find(p => p.id === assigned);
+        if (!profile) {
+          setJoinError(t('handoff.accountMismatch'));
+          return;
+        }
+        account = { authType: 'desktop', owner, username: profile.name, uuid: profile.id, id: profile.id };
+      }
+      if (!account || account.authType !== 'desktop' || !account.owner) {
+        setShowLogin(true);
+        return;
+      }
       let complete: DiskVersion[] = [];
       try {
         const versionsResult = await GetInstalledVersions();
@@ -301,13 +313,12 @@ export default function App() {
     if (autoAttempt.current === attempt) return;
     autoAttempt.current = attempt;
     queueMicrotask(() => {
-      if (currentAccount) void joinHandoff(currentAccount);
-      else setShowLogin(true);
+      void joinHandoff(currentAccount);
     });
   }, [accountsReady, currentAccount, handoff, joinHandoff, selectedVersion]);
 
   const handleHandoffJoin = () => {
-    if (!currentAccount) {
+    if (!currentAccount && handoff?.version !== 2) {
       setShowLogin(true);
       return;
     }
