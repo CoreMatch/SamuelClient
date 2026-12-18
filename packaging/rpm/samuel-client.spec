@@ -1,10 +1,11 @@
+%global __strip /bin/true
 %global debug_package %{nil}
 %global source_date_epoch_from_changelog 0
 
 Name:           samuel-client
 Version:        %{app_version}
 Release:        %{app_release}%{?dist}
-Summary:        Minecraft launcher for the MatchCore ecosystem
+Summary:        Minecraft and Rusted Warfare launcher for the MatchCore ecosystem
 License:        AGPL-3.0-only
 URL:            https://github.com/CoreMatch/SamuelClient
 Source0:        samuel-client
@@ -14,7 +15,7 @@ Source3:        samuel-client.png
 Requires:       xdg-utils
 
 %description
-Minecraft launcher for the MatchCore ecosystem.
+Minecraft and Rusted Warfare launcher for the MatchCore ecosystem.
 
 %install
 install -Dm0755 %{SOURCE0} %{buildroot}%{_bindir}/%{name}

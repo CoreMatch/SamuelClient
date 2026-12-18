@@ -7,18 +7,18 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Release tag matching VERSION (for example v0.3.2)'
+        description: 'Release tag matching VERSION (for example v0.4.0)'
         required: true
-        default: 'v0.3.2'
+        default: 'v0.4.0'
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   RELEASE_REF: ${{ inputs.ref }}
 
 jobs:
-  build-and-release:
+  build-for-signing:
     runs-on: ubuntu-latest
     steps:
       # The frontend consumes @ha/ui through a file: dependency pinned as a
@@ -53,7 +53,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f "{{.Version}}" github.com/wailsapp/wails/v2)
 
       - name: Install build dependencies
         run: |
@@ -105,21 +105,9 @@ jobs:
             ls -l release-assets
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Create or update Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          cat > /tmp/release-notes.md <<NOTES
-          Portable release for $RELEASE_VERSION.
-
-          - Signed OTA manifests with user-confirmed installation.
-          - Mandatory update support and SHA-256-verified downloads.
-          - Linux amd64 and Windows amd64 portable builds.
-          NOTES
-          if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_VERSION" release-assets/* --clobber
-          else
-            gh release create "$RELEASE_VERSION" release-assets/* \
-              --title "$RELEASE_VERSION" --notes-file /tmp/release-notes.md
-          fi
+      - name: Stage candidates for packaging/peer-release.sh
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-SamuelClient-${{ steps.version.outputs.version }}
+          path: release-assets/
+          if-no-files-found: error
