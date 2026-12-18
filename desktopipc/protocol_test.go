@@ -1,0 +1,90 @@
+package desktopipc
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeHost struct {
+	calls  atomic.Int32
+	closed chan struct{}
+}
+
+func (*fakeHost) Subject() (string, error)                     { return "owner", nil }
+func (*fakeHost) Open(context.Context, string) (string, error) { return "lease", nil }
+func (*fakeHost) Renew(context.Context, string, string) error  { return nil }
+func (h *fakeHost) Close(context.Context, string, string)      { close(h.closed) }
+func (h *fakeHost) Acquire(context.Context, string, string) (Grant, error) {
+	h.calls.Add(1)
+	return Grant{"token", time.Now().UTC().Add(time.Minute), "owner"}, nil
+}
+func (*fakeHost) Handoff(_ context.Context, owner string, data []byte) (string, error) {
+	if owner != "owner" || string(data) != "{}" {
+		return "", ErrAssignment
+	}
+	return "id", nil
+}
+
+func TestSession(t *testing.T) {
+	h := &fakeHost{closed: make(chan struct{})}
+	s := &Server{host: h}
+	server, client := net.Pipe()
+	defer server.Close()
+	go s.serve(server)
+	c, err := handshake(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			if g, err := c.Acquire(t.Context()); err != nil || g.Token != "token" {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if h.calls.Load() != 1 {
+		t.Fatal("duplicate token exchange")
+	}
+	if err = c.Handoff(t.Context(), "id", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Handoff(t.Context(), "id", []byte("[]")); err != ErrAssignment {
+		t.Fatal(err)
+	}
+	s.Invalidate()
+	for _, done := range []<-chan struct{}{c.Context().Done(), h.closed} {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("disconnect timeout")
+		}
+	}
+	if _, err = c.Acquire(t.Context()); err == nil {
+		t.Fatal("stale grant")
+	}
+}
+
+func TestRejectMalformedFrames(t *testing.T) {
+	for _, raw := range []string{
+		`{"version":1,"id":1,"op":"hello","op":"hello"}`,
+		`{"version":1,"id":1,"op":"hello","scope":"arena.play"}`,
+		`{"version":1,"id":1,"op":"unknown"}`,
+		`{"version":2,"id":1,"op":"hello"}`,
+		`{"version":1,"id":1,"op":"hello","subject":"forged"}`,
+		string(make([]byte, 65537)),
+	} {
+		r := bytes.NewReader(append(binary.BigEndian.AppendUint32(nil, uint32(len(raw))), raw...))
+		if f, err := read(r); err == nil && request(f) {
+			t.Fatal("accepted invalid frame")
+		}
+	}
+}
