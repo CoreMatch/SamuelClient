@@ -24,7 +24,7 @@ jobs:
         run: |
           dnf -y --setopt=install_weak_deps=False install \
             desktop-file-utils gcc git gtk3-devel gzip make pkgconf-pkg-config \
-            java-21-openjdk-devel unzip rpm-build tar webkit2gtk4.1-devel xz
+            java-25-openjdk-devel unzip rpm-build tar webkit2gtk4.1-devel xz
 
       - uses: actions/checkout@v7
         with:

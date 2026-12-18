@@ -45,11 +45,14 @@ func digest(f *os.File, n int64) (string, error) {
 // Seal appends a signed manifest after the executable image. Run after all
 // stripping and before calculating OTA hashes. The private key stays offline.
 func Seal(f *os.File, product, version, platform string, key ed25519.PrivateKey) error {
+	return seal(f, product, version, platform, key, pinnedKey, Channel)
+}
+func seal(f *os.File, product, version, platform string, key ed25519.PrivateKey, pin, channel string) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() == 0 || product != Launcher && product != Arena || !versionPattern.MatchString(version) || platform != "linux-amd64" && platform != "windows-amd64" || hex.EncodeToString(key.Public().(ed25519.PublicKey)) != pinnedKey {
+	if !info.Mode().IsRegular() || info.Size() == 0 || product != Launcher && product != Arena || !versionPattern.MatchString(version) || platform != "linux-amd64" && platform != "windows-amd64" || hex.EncodeToString(key.Public().(ed25519.PublicKey)) != pin {
 		return ErrTrust
 	}
 	var tail [len(marker)]byte
@@ -60,7 +63,7 @@ func Seal(f *os.File, product, version, platform string, key ed25519.PrivateKey)
 	if err != nil {
 		return err
 	}
-	body, _ := json.Marshal(Manifest{product, version, platform, Channel, 1, sum})
+	body, _ := json.Marshal(Manifest{product, version, platform, channel, 1, sum})
 	sig := ed25519.Sign(key, body)
 	record := append(body, sig...)
 	record = binary.BigEndian.AppendUint32(record, uint32(len(body)))
