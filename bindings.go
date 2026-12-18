@@ -72,6 +72,7 @@ import (
 	"strings"
 	"time"
 
+	"HRPMLW/internal/games/minecraft"
 	"HRPMLW/internal/interop"
 	"HRPMLW/internal/models"
 	"HRPMLW/internal/services"
@@ -513,19 +514,6 @@ func scanInstalledVersions(gameDir string) []InstalledVersion {
 // These carry credentials or session tokens. They run in-process via the
 // Wails binding and never traverse a local HTTP socket (ADR-0004). None of
 // the values are written to logs.
-
-// HRPAuthLogin authenticates against the built-in HRPAuth endpoint. There is
-// no generic/configurable Yggdrasil entry point. The plaintext password is
-// passed in-process to the auth service only.
-func (a *App) HRPAuthLogin(username, password, clientToken string) *models.ApiResponse {
-	if username == "" || password == "" {
-		return &models.ApiResponse{Success: false, Error: "username and password are required"}
-	}
-	if clientToken == "" {
-		clientToken = newClientToken()
-	}
-	return a.authService.AuthenticateWithHRPAuth(username, password, clientToken)
-}
 
 // HRPAuthRefresh refreshes an access token, optionally binding it to a
 // specific profile.
@@ -1005,14 +993,15 @@ func (a *App) InstallCurseForgeMod(gameDir, profileID, projectID, versionID, fin
 // LaunchGameRequest mirrors the previous POST /api/v1/launcher/launch body so
 // the frontend can keep the same field names.
 type LaunchGameRequest struct {
-	HandoffID   string `json:"handoff_id,omitempty"`
-	VersionID   string `json:"version_id"`
-	VersionType string `json:"version_type"`
-	Username    string `json:"username"`
-	UUID        string `json:"uuid"`
-	AccessToken string `json:"access_token"`
-	ClientToken string `json:"client_token"`
-	AuthType    string `json:"auth_type"`
+	DesktopOwner string `json:"desktop_owner,omitempty"`
+	HandoffID    string `json:"handoff_id,omitempty"`
+	VersionID    string `json:"version_id"`
+	VersionType  string `json:"version_type"`
+	Username     string `json:"username"`
+	UUID         string `json:"uuid"`
+	AccessToken  string `json:"access_token"`
+	ClientToken  string `json:"client_token"`
+	AuthType     string `json:"auth_type"`
 	// Optional override; empty launches with the agent bundled in the
 	// binary (ADR-0009).
 	AuthlibJar    string `json:"authlib_jar"`
@@ -1045,7 +1034,22 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	if req.Username == "" || req.UUID == "" {
 		return &models.ApiResponse{Success: false, Error: "username and uuid are required"}
 	}
-	if req.AccessToken == "" || req.ClientToken == "" {
+	desktop := req.AuthType == "desktop"
+	switch {
+	case desktop:
+		if req.DesktopOwner == "" || a.desktop == nil {
+			return &models.ApiResponse{Error: "请先登录 Armorial"}
+		}
+		req.AuthType = "hrpauth"
+		req.AuthlibJar, req.AuthlibMeta, req.AccessToken, req.ClientToken = "", "", "", ""
+	case req.AuthType == "offline":
+		id, err := minecraft.OfflineID(req.Username)
+		if err != nil || req.HandoffID != "" || req.JoinServer != "" {
+			return &models.ApiResponse{Error: "离线角色无法参加匹配，或角色名无效"}
+		}
+		req.UUID, req.AccessToken, req.ClientToken = id, "0", "0"
+		req.AuthlibJar, req.AuthlibMeta = "", ""
+	case req.AccessToken == "" || req.ClientToken == "":
 		return &models.ApiResponse{Success: false, Error: "access token and client token are required"}
 	}
 
@@ -1168,6 +1172,13 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		LoaderVersion: req.LoaderVersion,
 	}
 
+	if desktop {
+		native, err := minecraft.Launch(a.ctx, a.desktop, req.DesktopOwner, req.UUID)
+		if err != nil {
+			return preparingFail(err.Error())
+		}
+		req.Username, req.AccessToken, req.ClientToken = native.Selected.Name, native.Access, native.Client
+	}
 	account := &models.MinecraftAccount{
 		Username:    req.Username,
 		UUID:        req.UUID,
@@ -1177,6 +1188,11 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	}
 
 	logCallback := func(source, line string) {
+		for _, secret := range []string{req.AccessToken, req.ClientToken} {
+			if secret != "" && secret != "0" {
+				line = strings.ReplaceAll(line, secret, "[redacted]")
+			}
+		}
 		a.emit("launcher:log", map[string]interface{}{
 			"source": source,
 			"line":   line,

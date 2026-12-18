@@ -1,3 +1,4 @@
+import { DesktopLogout } from '../wailsjs/go/main/App';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Asset, type AssetId } from '@ha/ui';
 import Warfare from './components/Warfare';
@@ -235,7 +236,7 @@ export default function App() {
     }
     // Tokens are hydrated from the token file; a session without them cannot
     // join — send the user to sign in instead of launching a doomed game.
-    if (!account.accessToken || !account.clientToken) {
+    if (account.authType !== 'desktop' && (!account.accessToken || !account.clientToken)) {
       setShowLogin(true);
       return;
     }
@@ -270,9 +271,10 @@ export default function App() {
         version_type: chosen.type,
         username: account.username,
         uuid: account.uuid,
-        access_token: account.accessToken,
-        client_token: account.clientToken,
+        access_token: account.accessToken ?? '',
+        client_token: account.clientToken ?? '',
         auth_type: account.authType,
+    desktop_owner: account.owner,
         authlib_jar: '',
         authlib_meta: '',
         game_dir: chosen.game_dir ?? '',
@@ -406,9 +408,13 @@ export default function App() {
   }, [showLogin, pendingRow, currentAccount, handoff]);
 
   const handleSignOut = async () => {
+    let warning = '';
+    if (currentAccount?.authType === 'desktop') {
+      try { await DesktopLogout(); } catch (err) { warning = String(err); }
+    }
     await clearStoredAccounts(currentAccount ? [currentAccount.id] : []);
     setCurrentAccount(null);
-    setTokenStorageWarning('');
+    setTokenStorageWarning(warning);
     setShowLogin(false);
     // A pending row belongs to the account that just went away.
     setPendingRow(null);
@@ -431,7 +437,12 @@ export default function App() {
 
     switch (selectedView) {
       case 'warfare':
-        return <Warfare />;
+        return <Warfare onLogout={() => {
+          if (currentAccount?.authType === 'desktop') {
+            setCurrentAccount(null);
+            void clearStoredAccounts();
+          }
+        }} />;
       case 'instances':
         return (
           <InstanceLibrary
@@ -571,7 +582,7 @@ export default function App() {
                     {currentAccount.username}
                   </span>
                   <Badge tone="success" className="mt-1">
-                    {t(currentAccount.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}
+                    {currentAccount.authType === 'offline' ? '离线' : t(currentAccount.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}
                   </Badge>
                 </span>
               </button>

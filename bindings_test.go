@@ -1422,3 +1422,14 @@ func lastLaunchTimes(t *testing.T, app *App) map[string]int64 {
 	}
 	return times
 }
+
+// Legacy service fixture only. Never expose a password binding.
+func (a *App) HRPAuthLogin(username, password, clientToken string) *models.ApiResponse {
+	if username == "" || password == "" {
+		return &models.ApiResponse{Success: false, Error: "username and password are required"}
+	}
+	if clientToken == "" {
+		clientToken = newClientToken()
+	}
+	return a.authService.AuthenticateWithHRPAuth(username, password, clientToken)
+}

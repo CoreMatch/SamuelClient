@@ -295,7 +295,8 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
               </div>
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-2xl font-semibold text-ink">{activeProfile.name}</h2>
-                <Badge tone="success" className="mt-2">{t(account.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}</Badge>
+                <Button size="sm" variant="secondary" onClick={onSignIn}>切换 Minecraft 角色</Button>
+                <Badge tone="success" className="mt-2">{account.authType === 'offline' ? '离线' : t(account.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}</Badge>
               </div>
               <Button variant="ghost" disabled={busy !== null} onClick={() => setConfirmAction('signout')}>
                 <LogOut className="size-4" aria-hidden />

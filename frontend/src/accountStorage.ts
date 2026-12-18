@@ -32,7 +32,8 @@ export interface StoredAccount {
   // 'microsoft' accounts (ADR-0007) carry a Yggdrasil session obtained by
   // exchanging a licensed Minecraft account; they behave like 'hrpauth'
   // accounts from here on.
-  authType: 'hrpauth' | 'microsoft';
+  owner?: string;
+  authType: 'hrpauth' | 'microsoft' | 'desktop' | 'offline';
   lastUsed?: boolean;
   // Set by the migration for stored accounts that pointed at a non-HRPAuth
   // Yggdrasil server: they stay visible but cannot be used.
@@ -97,6 +98,7 @@ function stripTokens(account: StoredAccount): StoredAccount {
     username: account.username,
     uuid: account.uuid,
     authType: account.authType,
+    owner: account.owner,
   };
   if (account.lastUsed !== undefined) metadata.lastUsed = account.lastUsed;
   if (account.legacy !== undefined) metadata.legacy = account.legacy;
@@ -248,6 +250,7 @@ export async function saveAccount(
     username: account.username,
     uuid: account.uuid,
     authType: account.authType,
+    owner: account.owner,
     lastUsed: true,
     legacy: account.legacy,
     id,
@@ -376,6 +379,9 @@ export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
     return { account: null, needsReLogin: false, storageError: '' };
   }
 
+  if (lastUsed.authType === 'desktop' || lastUsed.authType === 'offline') {
+    return { account: lastUsed, needsReLogin: false, storageError: '' };
+  }
   const tokens = await loadAccountTokens(lastUsed.id);
   if (!tokens) {
     return { account: null, needsReLogin: true, storageError: '' };

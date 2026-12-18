@@ -1,7 +1,9 @@
 package main
 
 import (
+	"HRPMLW/internal/games/minecraft"
 	"HRPMLW/internal/games/rw"
+	"HRPMLW/internal/repository"
 	"HRPMLW/internal/session"
 	"errors"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -51,3 +53,43 @@ func (a *App) SaveWarfareProfile(subject, id, name string) (string, error) {
 func (a *App) LaunchWarfare(subject, mode, id string) error {
 	return a.warfare.Launch(a.ctx, a.desktop, subject, mode, id)
 }
+
+type MinecraftChoices struct {
+	Profiles []minecraft.Profile `json:"profiles"`
+	Selected string              `json:"selected"`
+}
+
+func minecraftKey(owner string) string {
+	return "minecraft.profile." + minecraft.Resource + "." + owner
+}
+func (a *App) MinecraftProfiles(owner string) (MinecraftChoices, error) {
+	profiles, err := minecraft.Profiles(a.ctx, a.desktop, owner)
+	if err != nil {
+		return MinecraftChoices{}, err
+	}
+	result := MinecraftChoices{Profiles: profiles}
+	setting, _ := repository.NewSettingRepository().Get(minecraftKey(owner))
+	for _, p := range profiles {
+		if setting != nil && p.ID == setting.Value {
+			result.Selected = p.ID
+			break
+		}
+		if p.Default || len(profiles) == 1 {
+			result.Selected = p.ID
+		}
+	}
+	return result, nil
+}
+func (a *App) SelectMinecraftProfile(owner, id string) (minecraft.Profile, error) {
+	choices, err := a.MinecraftProfiles(owner)
+	if err != nil {
+		return minecraft.Profile{}, err
+	}
+	for _, p := range choices.Profiles {
+		if p.ID == id {
+			return p, repository.NewSettingRepository().Set(minecraftKey(owner), id, "string", "Minecraft profile")
+		}
+	}
+	return minecraft.Profile{}, errors.New("请重新选择 Minecraft 角色")
+}
+func (a *App) OfflineMinecraftID(name string) (string, error) { return minecraft.OfflineID(name) }

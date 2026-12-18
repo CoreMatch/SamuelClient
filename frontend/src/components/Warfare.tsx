@@ -8,7 +8,7 @@ import { Callout } from '../ui/callout';
 import { getLocale } from '../i18n';
 import valley from './warfare-valley.png';
 
-export default function Warfare() {
+export default function Warfare({ onLogout }: { onLogout: () => void }) {
   const zh = getLocale() === 'zh-CN';
   const [game, setGame] = useState<rw.State>();
   const [owner, setOwner] = useState('');
@@ -101,7 +101,7 @@ export default function Warfare() {
           setOwner('');
           setId('');
           setProfiles([]);
-          await DesktopLogout();
+          try { await DesktopLogout(); } finally { onLogout(); }
         })}>{zh ? '退出账号' : 'Sign out'}</Button>}
       </div>
       {game?.installed && !game.compatible && <Callout tone="warning">{zh ? '在线游戏需要 1.15 build 176 和内置注入器。' : 'Online play requires 1.15 build 176 with the bundled injector.'}</Callout>}

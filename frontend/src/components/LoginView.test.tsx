@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import LoginView, { LoggedInAccount } from './LoginView';
 import {
-  HRPAuthLogin,
+  DesktopAccount, DesktopLogin, MinecraftProfiles, SelectMinecraftProfile, OfflineMinecraftID,
   MicrosoftBeginDeviceCode,
   MicrosoftCompleteDeviceCode,
 } from '../../wailsjs/go/main/App';
@@ -11,7 +11,7 @@ import { BrowserOpenURL } from '../../wailsjs/runtime/runtime';
 // The Wails bindings are replaced with test doubles; LoginView must never
 // reach a real backend.
 vi.mock('../../wailsjs/go/main/App', () => ({
-  HRPAuthLogin: vi.fn(),
+  DesktopAccount: vi.fn(), DesktopLogin: vi.fn(), MinecraftProfiles: vi.fn(), SelectMinecraftProfile: vi.fn(), OfflineMinecraftID: vi.fn(),
   MicrosoftBeginDeviceCode: vi.fn(),
   MicrosoftCompleteDeviceCode: vi.fn(),
 }));
@@ -19,7 +19,7 @@ vi.mock('../../wailsjs/runtime/runtime', () => ({
   BrowserOpenURL: vi.fn(),
 }));
 
-const mockHRPAuthLogin = vi.mocked(HRPAuthLogin);
+
 const mockMSBegin = vi.mocked(MicrosoftBeginDeviceCode);
 const mockMSComplete = vi.mocked(MicrosoftCompleteDeviceCode);
 const mockOpenURL = vi.mocked(BrowserOpenURL);
@@ -38,93 +38,29 @@ describe('LoginView', () => {
     localStorage.clear();
   });
 
-  it('rejects login without credentials before calling the backend', async () => {
-    const onLoginSuccess = vi.fn();
-    render(<LoginView onLoginSuccess={onLoginSuccess} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Login' }));
-
-    expect(await screen.findByText('Username and password are required')).toBeTruthy();
-    expect(mockHRPAuthLogin).not.toHaveBeenCalled();
-    expect(onLoginSuccess).not.toHaveBeenCalled();
+  it('authorizes in the browser and picks an owned profile without game tokens', async () => {
+    const login = vi.fn();
+    const profile = { name: 'Steve', id: 'p1', is_default: true };
+    vi.mocked(DesktopAccount).mockResolvedValue('');
+    vi.mocked(DesktopLogin).mockResolvedValue('owner');
+    vi.mocked(MinecraftProfiles).mockResolvedValue({ profiles: [profile], selected: '', convertValues: vi.fn() });
+    vi.mocked(SelectMinecraftProfile).mockResolvedValue(profile);
+    render(<LoginView onLoginSuccess={login} />);
+    expect(screen.queryByLabelText('Password')).toBeNull();
+    fireEvent.click(screen.getByText(/Armorial/));
+    fireEvent.click(await screen.findByText('Steve'));
+    await waitFor(() => expect(login).toHaveBeenCalledWith({ username: 'Steve', uuid: 'p1', owner: 'owner', authType: 'desktop', accessToken: '', clientToken: '' }));
+    expect(SelectMinecraftProfile).toHaveBeenCalledWith('owner', 'p1');
   });
 
-  it('propagates the account on successful HRPAuth login', async () => {
-    mockHRPAuthLogin.mockResolvedValue({
-      success: true,
-      data: {
-        accessToken: 'access-1',
-        clientToken: 'client-1',
-        selectedProfile: { id: 'uuid-1', name: 'Steve' },
-      },
-      error: '',
-    });
-    const onLoginSuccess = vi.fn();
-    render(<LoginView onLoginSuccess={onLoginSuccess} />);
-
-    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'steve' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Login' }));
-
-    await waitFor(() => expect(onLoginSuccess).toHaveBeenCalledTimes(1));
-    const account: LoggedInAccount = onLoginSuccess.mock.calls[0][0];
-    expect(account.username).toBe('Steve');
-    expect(account.uuid).toBe('uuid-1');
-    expect(account.accessToken).toBe('access-1');
-    expect(account.authType).toBe('hrpauth');
-    // The endpoint is built in — no server argument travels through the
-    // binding anymore.
-    expect(mockHRPAuthLogin).toHaveBeenCalledWith('steve', 'secret', '');
-  });
-
-  it('surfaces the backend error on failed HRPAuth login', async () => {
-    mockHRPAuthLogin.mockResolvedValue({
-      success: false,
-      data: null,
-      error: 'Invalid credentials',
-    });
-    render(<LoginView onLoginSuccess={vi.fn()} />);
-
-    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'steve' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'wrong' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Login' }));
-
-    expect(await screen.findByText('Invalid credentials')).toBeTruthy();
-  });
-
-  it('prefills the last used username', () => {
-    localStorage.setItem('last_username', 'steve');
-    render(<LoginView onLoginSuccess={vi.fn()} />);
-
-    expect((screen.getByLabelText('Username') as HTMLInputElement).value).toBe('steve');
-  });
-
-  it('remembers the username after a successful login', async () => {
-    mockHRPAuthLogin.mockResolvedValue({
-      success: true,
-      data: {
-        accessToken: 'access-1',
-        clientToken: 'client-1',
-        selectedProfile: { id: 'uuid-1', name: 'Steve' },
-      },
-      error: '',
-    });
-    render(<LoginView onLoginSuccess={vi.fn()} />);
-
-    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'steve' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Login' }));
-
-    await waitFor(() => expect(localStorage.getItem('last_username')).toBe('steve'));
-  });
-
-  it('offers no offline login path anymore (ADR-0008)', () => {
-    render(<LoginView onLoginSuccess={vi.fn()} />);
-
-    // No auth-type selector and no offline wording anywhere in the view.
-    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
-    expect(screen.queryByText(/offline/i)).toBeNull();
-    expect(screen.queryByText(/cracked/i)).toBeNull();
+  it('plays offline without Core', async () => {
+    const login = vi.fn();
+    vi.mocked(OfflineMinecraftID).mockResolvedValue('local');
+    render(<LoginView onLoginSuccess={login} />);
+    fireEvent.change(screen.getByLabelText('Minecraft 离线名称'), { target: { value: 'Steve' } });
+    fireEvent.click(screen.getByText('离线游玩'));
+    await waitFor(() => expect(login).toHaveBeenCalledWith(expect.objectContaining({ authType: 'offline', uuid: 'local' })));
+    expect(DesktopAccount).not.toHaveBeenCalled();
   });
 
   describe('Microsoft device-code login (ADR-0007)', () => {

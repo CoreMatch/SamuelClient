@@ -93,6 +93,7 @@ export function buildLaunchRequest(
     access_token: account.accessToken ?? '',
     client_token: account.clientToken ?? '',
     auth_type: account.authType,
+    desktop_owner: account.owner,
     authlib_jar: '',
     authlib_meta: '',
     // An empty game dir falls back to the backend default; a row always
@@ -180,6 +181,7 @@ export async function loadGlobalSettings(): Promise<LaunchSettings> {
 // the existing login view instead of launching a doomed game (A4).
 export function sessionGap(account: StoredAccount | null): 'missing' | 'expired' | null {
   if (!account) return 'missing';
+  if (account.authType === 'offline' || (account.authType === 'desktop' && account.owner)) return null;
   // Tokens are hydrated from the token file (ADR-0008); a session without
   // them must re-authenticate instead of launching.
   if (!account.accessToken || !account.clientToken) return 'expired';

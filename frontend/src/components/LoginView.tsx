@@ -1,14 +1,13 @@
 import { useRef, useState } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
 import {
-  HRPAuthLogin,
+  DesktopAccount, DesktopLogin, MinecraftProfiles, SelectMinecraftProfile, OfflineMinecraftID,
   MicrosoftBeginDeviceCode,
   MicrosoftCompleteDeviceCode,
 } from '../../wailsjs/go/main/App';
 import { BrowserOpenURL } from '../../wailsjs/runtime/runtime';
 import { t } from '../i18n';
-import { Button, IconButton } from '../ui/button';
-import { TextField, Field } from '../ui/field';
+import { Button } from '../ui/button';
+import { TextField } from '../ui/field';
 import { Callout } from '../ui/callout';
 
 interface LoginViewProps {
@@ -18,14 +17,10 @@ interface LoginViewProps {
 export interface LoggedInAccount {
   username: string;
   uuid: string;
-  // HRPAuth login returns a Yggdrasil session directly; Microsoft login
-  // exchanges its Minecraft Services token for the same Yggdrasil credential.
   accessToken: string;
   clientToken: string;
-  // HRPAuth is the primary login path (ADR-0008 removed offline login);
-  // Microsoft login (ADR-0007) maps a licensed Minecraft account onto the
-  // same HA account.
-  authType: 'hrpauth' | 'microsoft';
+  owner?: string;
+  authType: 'desktop' | 'offline' | 'microsoft';
   // Present only for Microsoft logins: the MSA refresh token that the app
   // shell persists to the token file (90-day rolling, ADR-0007). It never
   // reaches localStorage.
@@ -42,12 +37,12 @@ interface DeviceCodeState {
   interval: number;
 }
 
-const LAST_USERNAME_KEY = 'last_username';
+
 
 export default function LoginView({ onLoginSuccess }: LoginViewProps) {
-  const [username, setUsername] = useState(() => localStorage.getItem(LAST_USERNAME_KEY) ?? '');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [username, setUsername] = useState('');
+  const [owner, setOwner] = useState('');
+  const [choices, setChoices] = useState<Awaited<ReturnType<typeof MinecraftProfiles>>>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   // Microsoft device-code flow (ADR-0007): null while the credential form is
@@ -58,46 +53,34 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
   // longer matches was cancelled and its result is dropped.
   const msFlowRef = useRef(0);
 
-  const handleLogin = async () => {
+  const run = async (action: () => Promise<void>) => {
     setError('');
     setLoading(true);
-
-    try {
-      if (!username.trim() || !password.trim()) {
-        setError(t('login.credentialsRequired'));
-        setLoading(false);
-        return;
-      }
-
-      // ADR-0004: the plaintext password travels only through the in-process
-      // Wails binding to the auth service — never over a local HTTP socket.
-      const result = await HRPAuthLogin(username.trim(), password, '');
-
-      if (result.success && result.data) {
-        const profile = result.data.selectedProfile || result.data.availableProfiles?.[0];
-        if (!profile) {
-          setError(t('login.noProfile'));
-          setLoading(false);
-          return;
-        }
-        // Remember the login name (never the password) for the next sign-in.
-        localStorage.setItem(LAST_USERNAME_KEY, username.trim());
-        onLoginSuccess({
-          username: profile.name,
-          uuid: profile.id,
-          accessToken: result.data.accessToken,
-          clientToken: result.data.clientToken || generateClientToken(),
-          authType: 'hrpauth',
-        });
-      } else {
-        setError(result.error || t('login.failed'));
-      }
-    } catch {
-      setError(t('login.failedRetry'));
-    } finally {
-      setLoading(false);
-    }
+    try { await action(); }
+    catch (err) { setError(String(err)); }
+    finally { setLoading(false); }
   };
+
+  const handleLogin = () => run(async () => {
+    setChoices(undefined);
+    const subject = await DesktopAccount() || await DesktopLogin();
+    setOwner(subject);
+    const result = await MinecraftProfiles(subject);
+    if (!result.profiles.length) setError(t('login.noProfile'));
+    setChoices(result);
+  });
+
+  const choose = (id: string) => run(async () => {
+    const profile = await SelectMinecraftProfile(owner, id);
+    onLoginSuccess({ authType: 'desktop', owner, username: profile.name, uuid: profile.id,
+      accessToken: '', clientToken: '' });
+  });
+
+  const offline = () => run(async () => {
+    const uuid = await OfflineMinecraftID(username.trim());
+    onLoginSuccess({ authType: 'offline', username: username.trim(), uuid,
+      accessToken: '', clientToken: '' });
+  });
 
   const resetMicrosoftFlow = () => {
     setDeviceCode(null);
@@ -225,36 +208,14 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
             </Callout>
           )}
 
-          <TextField
-            label={t('login.username')}
-            value={username}
-            onChange={e => setUsername(e.target.value)}
-            autoComplete="username"
-          />
-
-          <Field label={t('login.password')} htmlFor="login-password">
-            <div className="relative">
-              <input
-                id="login-password"
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                autoComplete="current-password"
-                className="h-11 w-full rounded-md border border-edge bg-raised px-4 pr-12 text-base text-ink placeholder:text-ink-faint transition-colors duration-150 ease-standard hover:border-edge-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-edge-strong"
-              />
-              <IconButton
-                label={showPassword ? t('login.hidePassword') : t('login.showPassword')}
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2"
-              >
-                {showPassword ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
-              </IconButton>
-            </div>
-          </Field>
-
-          <Button size="lg" className="mt-4 w-full" onClick={handleLogin} loading={loading}>
-            {t('login.submit')}
+          <Button size="lg" className="w-full" onClick={handleLogin} disabled={msBusy} loading={loading}>
+            Armorial · 登录或选择 Minecraft 角色
           </Button>
+          {choices?.profiles.map(profile => (
+            <Button key={profile.id} disabled={loading || msBusy} variant="secondary" onClick={() => choose(profile.id)}>
+              {profile.name}{choices.selected === profile.id ? ' ✓' : ''}
+            </Button>
+          ))}
 
           <div className="flex items-center gap-3 text-xs text-ink-faint">
             <div className="h-px flex-1 bg-edge" />
@@ -262,9 +223,11 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
             <div className="h-px flex-1 bg-edge" />
           </div>
 
-          <Button variant="secondary" className="w-full" onClick={handleMicrosoftLogin} loading={msBusy}>
+          <Button variant="secondary" className="w-full" disabled={loading} onClick={handleMicrosoftLogin} loading={msBusy}>
             {t('login.microsoft.submit')}
           </Button>
+          <TextField label="Minecraft 离线名称" value={username} onChange={e => setUsername(e.target.value)} />
+          <Button variant="secondary" disabled={loading || msBusy || !username.trim()} onClick={offline}>离线游玩</Button>
 
         </div>
       </div>
