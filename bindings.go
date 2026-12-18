@@ -533,11 +533,23 @@ func (a *App) HRPAuthValidate(accessToken, clientToken string) *models.ApiRespon
 	return a.authService.ValidateHRPAuthToken(accessToken, clientToken)
 }
 
-// GetProfileTextures returns the signed-in player's current skin and cape
-// bindings. The argument is the Yggdrasil session token, not an MSA OAuth
-// access/refresh token; both login paths provide this credential.
+// Desktop profiles pass a non-secret account reference. Microsoft uses
+// its independent native session. Never return the scoped grant to Wails.
+func (a *App) textureGrant(ref string) (string, error) {
+	owner, desktop := strings.CutPrefix(ref, "desktop:")
+	if !desktop {
+		return ref, nil
+	}
+	grant, err := a.desktop.Exchange(a.ctx, owner, minecraft.Resource, "minecraft.profiles", "")
+	return grant.Access, err
+}
+
 func (a *App) GetProfileTextures(yggdrasilAccessToken string) *models.ApiResponse {
-	return a.authService.GetHRPAuthTextures(yggdrasilAccessToken)
+	access, err := a.textureGrant(yggdrasilAccessToken)
+	if err != nil {
+		return &models.ApiResponse{Error: err.Error()}
+	}
+	return a.authService.GetHRPAuthTextures(access)
 }
 
 // UploadProfileTexture forwards a PNG to the Yggdrasil API without exposing
@@ -550,12 +562,20 @@ func (a *App) UploadProfileTexture(yggdrasilAccessToken, profileID, textureType,
 	if err != nil {
 		return &models.ApiResponse{Success: false, Error: "invalid image data"}
 	}
-	return a.authService.UploadHRPAuthTexture(yggdrasilAccessToken, profileID, textureType, model, fileName, imageData)
+	access, err := a.textureGrant(yggdrasilAccessToken)
+	if err != nil {
+		return &models.ApiResponse{Error: err.Error()}
+	}
+	return a.authService.UploadHRPAuthTexture(access, profileID, textureType, model, fileName, imageData)
 }
 
 // DeleteProfileTexture removes the signed-in player's active skin or cape.
 func (a *App) DeleteProfileTexture(yggdrasilAccessToken, profileID, textureType string) *models.ApiResponse {
-	return a.authService.DeleteHRPAuthTexture(yggdrasilAccessToken, profileID, textureType)
+	access, err := a.textureGrant(yggdrasilAccessToken)
+	if err != nil {
+		return &models.ApiResponse{Error: err.Error()}
+	}
+	return a.authService.DeleteHRPAuthTexture(access, profileID, textureType)
 }
 
 // ==================== Microsoft login (ADR-0007) ====================

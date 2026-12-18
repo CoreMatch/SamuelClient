@@ -577,7 +577,7 @@ export default function App() {
                     {currentAccount.username}
                   </span>
                   <Badge tone="success" className="mt-1">
-                    {currentAccount.authType === 'offline' ? '离线' : t(currentAccount.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}
+                    {currentAccount.authType === 'offline' ? t('profile.offline') : t(currentAccount.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}
                   </Badge>
                 </span>
               </button>

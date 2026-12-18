@@ -52,9 +52,8 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export default function ProfileView({ account, onSignIn, onSignOut }: ProfileViewProps) {
-  // StoredAccount.accessToken is the HA Yggdrasil session for both login
-  // paths. The MSA OAuth refresh token is never exposed to this component.
-  const yggdrasilAccessToken = account?.accessToken ?? '';
+  const sessionRef = account?.authType === 'desktop' && account.owner
+    ? 'desktop:' + account.owner : account?.accessToken ?? '';
   const playerUUID = account?.uuid ?? '';
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [textureDownloadBaseUrl, setTextureDownloadBaseUrl] = useState('');
@@ -70,7 +69,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
 
   useEffect(() => {
     let cancelled = false;
-    if (!yggdrasilAccessToken) {
+    if (!sessionRef) {
       setProfile(null);
       setLoading(false);
       setLoadingError('');
@@ -78,7 +77,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
     }
     setLoading(true);
     setLoadingError('');
-    GetProfileTextures(yggdrasilAccessToken)
+    GetProfileTextures(sessionRef)
       .then(result => {
         if (cancelled) return;
         if (!result.success || !result.data) {
@@ -86,7 +85,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
           return;
         }
         const data = result.data as ProfileTextureData;
-        const nextProfile = data.profiles?.find(item => item.id === playerUUID) ?? data.profiles?.[0] ?? null;
+        const nextProfile = data.profiles?.find(item => item.id === playerUUID) ?? null;
         setProfile(nextProfile);
         setTextureDownloadBaseUrl(data.textureDownloadBaseUrl ?? '');
       })
@@ -99,7 +98,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
     return () => {
       cancelled = true;
     };
-  }, [yggdrasilAccessToken, playerUUID]);
+  }, [sessionRef, playerUUID]);
 
   useEffect(() => {
     const urls: Partial<Record<TextureType, string>> = {};
@@ -126,16 +125,16 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
   };
 
   const reloadProfile = async () => {
-    if (!yggdrasilAccessToken) return;
+    if (!sessionRef) return;
     setLoading(true);
     try {
-      const result = await GetProfileTextures(yggdrasilAccessToken);
+      const result = await GetProfileTextures(sessionRef);
       if (!result.success || !result.data) {
         setError(result.error || t('profile.loadFailed'));
         return;
       }
       const data = result.data as ProfileTextureData;
-      const nextProfile = data.profiles?.find(item => item.id === playerUUID) ?? data.profiles?.[0] ?? null;
+      const nextProfile = data.profiles?.find(item => item.id === playerUUID) ?? null;
       setProfile(nextProfile);
       setTextureDownloadBaseUrl(data.textureDownloadBaseUrl ?? '');
     } catch {
@@ -147,13 +146,13 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
 
   const handleUpload = async (type: TextureType) => {
     const file = files[type];
-    if (!yggdrasilAccessToken || !profile || !file) return;
+    if (!sessionRef || !profile || !file) return;
     setBusy(type);
     setError('');
     setNotice('');
     try {
       const result = await UploadProfileTexture(
-        yggdrasilAccessToken,
+        sessionRef,
         profile.id,
         type,
         '',
@@ -188,8 +187,8 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
         await onSignOut();
         return;
       }
-      if (!yggdrasilAccessToken || !profile) return;
-      const result = await DeleteProfileTexture(yggdrasilAccessToken, profile.id, action);
+      if (!sessionRef || !profile) return;
+      const result = await DeleteProfileTexture(sessionRef, profile.id, action);
       if (!result.success) {
         setError(result.error || t('profile.deleteFailed'));
         return;
@@ -295,9 +294,11 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
               </div>
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-2xl font-semibold text-ink">{activeProfile.name}</h2>
-                <Button size="sm" variant="secondary" onClick={onSignIn}>切换 Minecraft 角色</Button>
-                <Badge tone="success" className="mt-2">{account.authType === 'offline' ? '离线' : t(account.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}</Badge>
+                <Badge tone="success" className="mt-2">{account.authType === 'offline' ? t('profile.offline') : t(account.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}</Badge>
               </div>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" onClick={onSignIn}>{t('profile.switch')}</Button>
               <Button variant="ghost" disabled={busy !== null} onClick={() => setConfirmAction('signout')}>
                 <LogOut className="size-4" aria-hidden />
                 {t('profile.signOut')}
@@ -335,7 +336,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
         </div>
       </section>
 
-      <div>
+      {account.authType !== 'offline' && <div>
         <div className="mb-4">
           <h2 className="text-xl font-semibold text-ink">{t('profile.texturesTitle')}</h2>
           <p className="mt-1 text-sm text-ink-muted">{t('profile.texturesDescription')}</p>
@@ -346,7 +347,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
             {textureCard('cape')}
           </div>
         )}
-      </div>
+      </div>}
 
       <AlertDialog
         open={confirmAction !== null}

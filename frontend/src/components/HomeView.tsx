@@ -333,7 +333,7 @@ export default function HomeView({
           {currentAccount ? (
             <span className="flex items-center gap-3">
               <span className="text-base font-medium text-ink">{currentAccount.username}</span>
-              <Badge tone="success">{t('play.hrpauth')}</Badge>
+              <Badge tone="success">{t(currentAccount.authType === 'offline' ? 'profile.offline' : currentAccount.authType === 'microsoft' ? 'profile.microsoft' : 'play.hrpauth')}</Badge>
             </span>
           ) : (
             <span className="text-sm text-danger">{t('play.noAccount')}</span>

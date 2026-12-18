@@ -209,7 +209,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
           )}
 
           <Button size="lg" className="w-full" onClick={handleLogin} disabled={msBusy} loading={loading}>
-            Armorial · 登录或选择 Minecraft 角色
+            {t('login.desktop')}
           </Button>
           {choices?.profiles.map(profile => (
             <Button key={profile.id} disabled={loading || msBusy} variant="secondary" onClick={() => choose(profile.id)}>
@@ -226,8 +226,8 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
           <Button variant="secondary" className="w-full" disabled={loading} onClick={handleMicrosoftLogin} loading={msBusy}>
             {t('login.microsoft.submit')}
           </Button>
-          <TextField label="Minecraft 离线名称" value={username} onChange={e => setUsername(e.target.value)} />
-          <Button variant="secondary" disabled={loading || msBusy || !username.trim()} onClick={offline}>离线游玩</Button>
+          <TextField label={t('login.offlineName')} value={username} onChange={e => setUsername(e.target.value)} />
+          <Button variant="secondary" disabled={loading || msBusy || !username.trim()} onClick={offline}>{t('login.playOffline')}</Button>
 
         </div>
       </div>

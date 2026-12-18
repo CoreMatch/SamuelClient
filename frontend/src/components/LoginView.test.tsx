@@ -57,8 +57,8 @@ describe('LoginView', () => {
     const login = vi.fn();
     vi.mocked(OfflineMinecraftID).mockResolvedValue('local');
     render(<LoginView onLoginSuccess={login} />);
-    fireEvent.change(screen.getByLabelText('Minecraft 离线名称'), { target: { value: 'Steve' } });
-    fireEvent.click(screen.getByText('离线游玩'));
+    fireEvent.change(screen.getByLabelText('Offline player name'), { target: { value: 'Steve' } });
+    fireEvent.click(screen.getByText('Play offline'));
     await waitFor(() => expect(login).toHaveBeenCalledWith(expect.objectContaining({ authType: 'offline', uuid: 'local' })));
     expect(DesktopAccount).not.toHaveBeenCalled();
   });
