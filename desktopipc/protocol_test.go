@@ -54,6 +54,9 @@ func TestSession(t *testing.T) {
 	if h.calls.Load() != 1 {
 		t.Fatal("duplicate token exchange")
 	}
+	if _, err = c.Reacquire(t.Context()); err != nil || h.calls.Load() != 2 {
+		t.Fatal("explicit expiry must bypass cached grant", err)
+	}
 	if err = c.Handoff(t.Context(), "id", []byte("{}")); err != nil {
 		t.Fatal(err)
 	}

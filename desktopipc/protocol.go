@@ -20,6 +20,7 @@ const maxFrame = 64 << 10
 const timeout = 5 * time.Second
 const hello = "hello"
 const acquire = "arena.acquire"
+const rejected = "arena.expired"
 const handoff = "minecraft.handoff"
 const disconnect = "disconnect"
 
@@ -251,8 +252,11 @@ func (s *Server) serve(c net.Conn) {
 				return
 			}
 			switch f.Operation {
-			case acquire:
-				if !cached.Expires.After(time.Now()) {
+			case acquire, rejected:
+				if f.Operation == rejected && cached.Token == "" {
+					return
+				}
+				if f.Operation == rejected || !cached.Expires.After(time.Now()) {
 					cached, err = s.host.Acquire(ctx, subject, lease)
 					if err != nil || cached.Subject != subject || cached.Token == "" || !cached.Expires.After(time.Now()) {
 						return
@@ -283,7 +287,7 @@ func request(f frame) bool {
 		return false
 	}
 	switch f.Operation {
-	case hello, acquire, disconnect:
+	case hello, acquire, rejected, disconnect:
 		return f.Assignment == nil
 	case handoff:
 		return len(f.Assignment) > 0
@@ -384,7 +388,15 @@ func (c *Client) call(ctx context.Context, op string, payload []byte) (frame, er
 	return frame{}, ErrMissing
 }
 func (c *Client) Acquire(ctx context.Context) (Grant, error) {
-	f, err := c.call(ctx, acquire, nil)
+	return c.issue(ctx, acquire)
+}
+
+// Reacquire bypasses the cached grant only after Arena explicitly reports expiry.
+func (c *Client) Reacquire(ctx context.Context) (Grant, error) {
+	return c.issue(ctx, rejected)
+}
+func (c *Client) issue(ctx context.Context, op string) (Grant, error) {
+	f, err := c.call(ctx, op, nil)
 	if err != nil {
 		return Grant{}, err
 	}
