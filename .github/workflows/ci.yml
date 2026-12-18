@@ -50,7 +50,6 @@ jobs:
 
       - name: Generate Wails bindings
         run: |
-          bash packaging/build-rw.sh
           wails generate module
 
       - name: Set up Node
