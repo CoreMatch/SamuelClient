@@ -1894,6 +1894,11 @@ func (l *LauncherService) BuildLaunchCommand(config models.LauncherConfig, versi
 	// The injected auth server is always the built-in HRPAuth endpoint —
 	// there is no generic/configurable Yggdrasil entry point.
 	if IsHRPAuthAccount(account.AuthType) && config.AuthlibJar != "" {
+		privacy, err := materializeAgent("realms-privacy.jar", privacyAgent)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "-javaagent:"+privacy)
 		args = append(args, fmt.Sprintf("-javaagent:%s=%s", config.AuthlibJar, strings.TrimRight(HRPAuthBaseURL, "/")))
 		// 配置预获取: -Dauthlibinjector.yggdrasil.prefetched=<Base64(meta JSON)>
 		// The metadata is fetched once via GetHRPAuthMeta and cached; passing
@@ -2180,19 +2185,11 @@ func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherCo
 	go func() {
 		defer logFile.Close()
 		stdoutDone := make(chan struct{})
-		if logCallback != nil {
-			go func() {
-				streamLines(logFile, stdout, "stdout", logCallback)
-				close(stdoutDone)
-			}()
-			streamLines(logFile, stderr, "stderr", logCallback)
-		} else {
-			go func() {
-				io.Copy(logFile, stdout)
-				close(stdoutDone)
-			}()
-			io.Copy(logFile, stderr)
-		}
+		go func() {
+			streamLines(logFile, stdout, "stdout", logCallback, trace.Secrets...)
+			close(stdoutDone)
+		}()
+		streamLines(logFile, stderr, "stderr", logCallback, trace.Secrets...)
 		<-stdoutDone
 		// The single Wait for this process stays on this line (spec 0012 §8):
 		// its return value is the only exit status the diagnostic reads, and no
@@ -2224,15 +2221,17 @@ func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherCo
 // streamLines copies r into w and forwards each complete line to logCallback
 // labelled with source ("stdout" or "stderr"). Used by LaunchGame to feed the
 // live launch-log event stream (ADR-0004).
-func streamLines(w io.Writer, r io.Reader, source string, logCallback func(source, line string)) {
+func streamLines(w io.Writer, r io.Reader, source string, logCallback func(source, line string), secrets ...string) {
 	scanner := bufio.NewScanner(r)
 	// Give the scanner headroom beyond the default 64 KiB token limit; game
 	// output occasionally contains very long lines.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := redactCredentialValues(scanner.Text(), secrets...)
 		fmt.Fprintln(w, line)
-		logCallback(source, line)
+		if logCallback != nil {
+			logCallback(source, line)
+		}
 	}
 }
 

@@ -26,10 +26,17 @@ const AuthlibInjectorVersion = "1.2.8"
 // copy is replaced atomically (temp file + rename) so a concurrent game
 // launch never observes a partial jar.
 func EnsureAuthlibInjectorJar() (string, error) {
-	dir := filepath.Dir(database.DefaultConfig().Path)
-	dest := filepath.Join(dir, "authlib-injector.jar")
+	return materializeAgent("authlib-injector.jar", authlibInjectorJar)
+}
 
-	if existing, err := os.ReadFile(dest); err == nil && bytes.Equal(existing, authlibInjectorJar) {
+//go:embed assets/realms-privacy.jar
+var privacyAgent []byte
+
+func materializeAgent(name string, jar []byte) (string, error) {
+	dir := filepath.Dir(database.DefaultConfig().Path)
+	dest := filepath.Join(dir, name)
+
+	if existing, err := os.ReadFile(dest); err == nil && bytes.Equal(existing, jar) {
 		return dest, nil
 	}
 
@@ -42,7 +49,7 @@ func EnsureAuthlibInjectorJar() (string, error) {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op once the rename succeeded
-	if _, err := tmp.Write(authlibInjectorJar); err != nil {
+	if _, err := tmp.Write(jar); err != nil {
 		tmp.Close()
 		return "", fmt.Errorf("write temp jar: %w", err)
 	}

@@ -228,7 +228,10 @@ func TestDownloadLibrariesCacheHitsCompleteTheStageProgress(t *testing.T) {
 			URL: srv.URL + "/cached", SHA1: wantSHA1(cachedBody), Size: int64(len(cachedBody))}}},
 	}
 
-	type ev struct{ name string; downloaded, total int64 }
+	type ev struct {
+		name              string
+		downloaded, total int64
+	}
 	var events []ev
 	result := NewBMCLAPIServiceWithBaseURL(srv.URL).DownloadLibraries(context.Background(), libs, libsDir,
 		func(name string, downloaded, total int64) {
@@ -312,5 +315,14 @@ func TestDownloadAssetsProgressIsCumulative(t *testing.T) {
 	}
 	if prev != wantTotal {
 		t.Errorf("final downloaded = %d, want %d", prev, wantTotal)
+	}
+}
+
+func TestRealmsFailureIsScrubbedBeforeLogAndUI(t *testing.T) {
+	var w strings.Builder
+	var ui string
+	streamLines(&w, strings.NewReader("Failed to parse into SignedJWT: test-game-secret"), "stderr", func(_, line string) { ui = line }, "test-game-secret")
+	if strings.Contains(w.String()+ui, "test-game-secret") || !strings.Contains(ui, "[redacted]") {
+		t.Fatal("unredacted game output")
 	}
 }
