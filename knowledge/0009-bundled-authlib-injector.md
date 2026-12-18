@@ -64,15 +64,15 @@ Product decisions recorded with the owner (2026-11-15):
 - Bundling + extraction: `internal/services/authlib_jar.go:17 fp=0fcbee8e`
   (`go:embed`), `:22` (`AuthlibInjectorVersion`), `:28`
   (`EnsureAuthlibInjectorJar`); data directory from
-  `internal/database/database.go:58 fp=dd81ab77` (`DefaultConfig`, portable data dir
+  `internal/database/database.go:58 @ 4034594` (`DefaultConfig`, portable data dir
   per ADR-0010).
-- Launch defaulting: `internal/services/mc_services.go:2140-2150 fp=c6522ce8`
+- Launch defaulting: `internal/services/mc_services.go:2140-2150 @ 886c970`
   (`LaunchGame`); injection site at
-  `internal/services/mc_services.go:1999-2003 fp=6f697a64` (`BuildLaunchCommand`).
-- Binding override semantics: `bindings.go:670-672 fp=acc7aca0`
+  `internal/services/mc_services.go:1999-2003 @ 886c970` (`BuildLaunchCommand`).
+- Binding override semantics: `bindings.go:670-672 @ 886c970`
   (`LaunchGameRequest.AuthlibJar`).
 - Frontend dead-read removal: `frontend/src/components/HomeView.tsx:301 fp=4990059f`,
-  `frontend/src/App.tsx:197 fp=599c9012` (both now send `authlib_jar: ''`).
+  `frontend/src/App.tsx:197 @ e8b58c9` (both now send `authlib_jar: ''`).
 - Tests: `internal/services/authlib_jar_test.go` (extraction,
   idempotence, corrupt-copy replacement, manifest/version cross-check),
   `internal/services/mc_services_test.go:1845 fp=3a1581e5`

@@ -1,5 +1,7 @@
 # ADR-0003: Zero Contract Coverage in MC-Contract
 
+> Historical decision. For current authentication, storage and handoff behavior see desktop.go::DesktopLogin and internal/session/store.go::Store and the unified launcher spec in MC-Contract.
+
 - **Status**: accepted
 
 ## Context
@@ -36,7 +38,7 @@ by any contract in that repository.
   WinnerProxy, HASkinProxy, Cascade, Armorial-WebUI).
 - The historical MC-Contract search found a name match in the Rusted Warfare
   documentation. The [Cascade integration overview](https://github.com/CoreMatch/MC-Contract/blob/main/docs/dev/Cascade/README.md) now identifies Avalon as its backend, which is separate from the Minecraft launcher.
-  `/home/lnb/Desktop/HA/MC-Contract/docs/dev/Cascade/README.md:L27-L28 fp=b92c10e9`.
+  [xref] MC-Contract/docs/dev/Cascade/README.md.
 - External protocol references (authlib-injector/CSL) are kept as immutable
   external standards in MC-Contract
   `/home/lnb/Desktop/HA/MC-Contract/docs/references/`, not as launcher

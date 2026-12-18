@@ -41,7 +41,7 @@ remain focused on selecting and launching a version.
 - Catalog, install, and remove actions:
   `frontend/src/components/VersionLoaderManager.tsx:34-40 fp=bf8e55be,56-83,85-115`.
 - Loader-parent metadata exposed by disk scanning:
-  `bindings.go:329-338 fp=5185f13d,353-405`;
+  `bindings.go:329-338 @ 886c970,353-405`;
   frontend profile conversion in `frontend/src/types.ts:13-35 fp=22bd64ca`.
 - Profile-only deletion and launcher profile cleanup:
   `internal/services/loader_profile.go:12-42 fp=049e9cf2,44-70`.

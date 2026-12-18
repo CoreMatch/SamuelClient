@@ -1,5 +1,7 @@
 # ADR-0010: Portable Data Directory and Automatic Keychain-to-File Token Fallback
 
+> Historical decision. For current authentication, storage and handoff behavior see desktop.go::DesktopLogin and internal/session/store.go::Store and the unified launcher spec in MC-Contract.
+
 - **Status**: accepted
 
 ## Context
@@ -71,21 +73,21 @@ Product decisions recorded with the owner (2026-11-15):
 
 ## Evidence
 
-- Data directory + adoption: `internal/database/database.go:26 fp=e9b3fd6a`
+- Data directory + adoption: `internal/database/database.go:26 @ 4034594`
   (`DataDirFn` seam), `:35` (`defaultDataDir`), `:46` (`dirWritable`),
   `:58` (`DefaultConfig`), `:69` (`AdoptLegacyData`).
-- Token fallback: `internal/services/tokenstore.go:129 fp=06ecaa74` (`FileTokenStore`),
-  `:254` (`FallbackTokenStore`), `:312` (`Backend`); wiring at `app.go:67 fp=29fc39df`,
-  legacy adoption call at `app.go:82 fp=6fe77550`.
-- Status binding: `bindings.go:537-554 fp=cf01c89b` (`KeychainStatus`, `backend` field).
+- Token fallback: `internal/services/tokenstore.go:129 @ 4034594` (`FileTokenStore`),
+  `:254` (`FallbackTokenStore`), `:312` (`Backend`); wiring at `app.go:67 @ 886c970`,
+  legacy adoption call at `app.go:82 @ 886c970`.
+- Status binding: `bindings.go:537-554 @ 886c970` (`KeychainStatus`, `backend` field).
 - Game directory default: `internal/services/gamedir.go:24 fp=412ca345`
   (`GetMinecraftDir`).
-- Frontend: `frontend/src/App.tsx:44 fp=71e87f08` (version storage key), `:98`
+- Frontend: `frontend/src/App.tsx:44 @ e8b58c9` (version storage key), `:98`
   (file-backend notice), `:264` (persisted version selection);
   `frontend/src/components/HomeView.tsx:203 fp=717af110` (`loadSettings`), `:232`
-  (`persistSettings`); `frontend/src/components/LoginView.tsx:44-47 fp=100bd64e`
+  (`persistSettings`); `frontend/src/components/LoginView.tsx:44-47 @ 3f1d656`
   (username prefill).
-- Tests: `internal/services/tokenstore_test.go:75-271 fp=8c3d01d8` (file store
+- Tests: `internal/services/tokenstore_test.go:75-271 @ 4034594` (file store
   round-trip/permissions + fallback matrix),
   `internal/database/database_test.go:140-213 fp=7187f7cd` (writability probe,
   adoption).

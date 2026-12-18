@@ -208,7 +208,7 @@ After the migration landed, the owner decided a second round of reductions:
 ## Evidence
 
 - No HTTP listener: `go.mod` (direct dependencies are Wails and SQLite only);
-  `app.go:L19-L22 fp=9478e1c6 ~ ADR-0004: the frontend reaches the backend exclusively` (boundary note); `main.go::main` (`wails.Run` with the asset
+  `app.go:L19-L22 @ 886c970 ~ ADR-0004: the frontend reaches the backend exclusively` (boundary note); `main.go::main` (`wails.Run` with the asset
   server and bindings only).
 - Binding surface: `bindings.go` (every bound method; the event-contract
   comment at `bindings.go:L11-L36 fp=5c649e7b ~ Streaming (live launch logs, download progress) `); `main.go::main` (Bind); generated bindings

@@ -1,5 +1,7 @@
 # ADR-0008: HA-only Auth Prep — Offline Entry Removed, Tokens in the OS Keychain, Product Disclaimer
 
+> Historical decision. For current authentication, storage and handoff behavior see desktop.go::DesktopLogin and internal/session/store.go::Store and the unified launcher spec in MC-Contract.
+
 - **Status**: accepted
 
 ## Context
@@ -36,7 +38,7 @@ not depend on that gate and land now:
   ADR-0007.
 - Stored offline accounts are removed by the storage migration (below); their
   usernames are surfaced through a one-shot notice
-  (`frontend/src/accountStorage.ts::consumeOfflineRemovedNotice`, rendered by
+  (`frontend/src/accountStorage.ts:L208 @ 4aa4b7b`, rendered by
   `frontend/src/App.tsx`) so nobody is left staring at a missing account.
   Legacy third-party Yggdrasil records stay listed and inert as before.
 
@@ -50,10 +52,10 @@ not depend on that gate and land now:
   (`internal/services/tokenstore_test.go`). The live test lives in its own
   package because the mock is process-global and must never shadow a live
   run.
-- Go surface: `internal/services/tokenstore.go::KeychainTokenStore` behind the
+- Go surface: `internal/services/tokenstore.go:L53 @ 4aa4b7b` behind the
   `internal/services/tokenstore.go::TokenStore` interface; bindings
   `bindings.go::StoreAccountTokens`, `bindings.go::LoadAccountTokens`,
-  `bindings.go::DeleteAccountTokens`, `bindings.go::KeychainStatus`.
+  `bindings.go::DeleteAccountTokens`, `bindings.go:L724 @ 4aa4b7b`.
 - Frontend storage schema bumped to 3
   (`frontend/src/accountStorage.ts`): localStorage holds metadata only —
   every write goes through `stripTokens`, which constructs the persisted

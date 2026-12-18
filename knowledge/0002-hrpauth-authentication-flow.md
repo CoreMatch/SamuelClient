@@ -1,5 +1,7 @@
 # ADR-0002: Authentication Is HRPAuth-only via authlib-injector
 
+> Historical decision. For current authentication, storage and handoff behavior see desktop.go::DesktopLogin and internal/session/store.go::Store and the unified launcher spec in MC-Contract.
+
 - **Status**: accepted
 
 ## Context
@@ -61,7 +63,7 @@ entry point anywhere in the product:
 - Auth calls: `internal/services/mc_services.go::AuthenticateWithHRPAuth`
   (`/authserver/authenticate`), `::RefreshHRPAuthTokenWithProfile`
   (optional `selectedProfile.id`), `::ValidateHRPAuthToken`
-  (204 valid / 403 invalid); bindings `bindings.go::HRPAuthLogin`,
+  (204 valid / 403 invalid); bindings `bindings.go:L517 @ 4aa4b7b`,
   `::HRPAuthRefresh`, `::HRPAuthValidate`.
 - Metadata + injection: `internal/services/mc_services.go::getMetaWithRedirects`
   (with `::resolveALI`), `::GetHRPAuthMeta`, and
