@@ -180,7 +180,7 @@ export async function loadGlobalSettings(): Promise<LaunchSettings> {
 // the existing login view instead of launching a doomed game (A4).
 export function sessionGap(account: StoredAccount | null): 'missing' | 'expired' | null {
   if (!account) return 'missing';
-  // Tokens are hydrated from the OS keychain (ADR-0008); a session without
+  // Tokens are hydrated from the token file (ADR-0008); a session without
   // them must re-authenticate instead of launching.
   if (!account.accessToken || !account.clientToken) return 'expired';
   return null;

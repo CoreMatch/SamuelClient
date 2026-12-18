@@ -43,7 +43,7 @@ vi.mock('./accountStorage', () => ({
   restoreLastUsedAccount: vi.fn(async () => ({
     account: null,
     needsReLogin: false,
-    keychainError: '',
+    storageError: '',
   })),
   consumeOfflineRemovedNotice: vi.fn(() => null),
 }));
@@ -53,10 +53,6 @@ vi.mock('../wailsjs/go/main/App', () => ({
   DismissHandoff: vi.fn(async () => ({ success: true })),
   GetInstalledVersions: vi.fn(async () => ({ success: true, data: { versions: [] } })),
   LaunchGame: vi.fn(async () => ({ success: true })),
-  KeychainStatus: vi.fn(async () => ({
-    success: true,
-    data: { available: true, backend: 'keychain' },
-  })),
   CancelInstall: vi.fn(async () => ({ success: true })),
   GetDownloadTasks: vi.fn(async () => ({ success: true, data: [] })),
   RetryDownload: vi.fn(async () => ({ success: true })),

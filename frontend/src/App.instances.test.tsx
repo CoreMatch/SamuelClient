@@ -41,7 +41,7 @@ vi.mock('./components/LoginView', () => ({
 
 vi.mock('./accountStorage', () => ({
   saveAccount: vi.fn(async (account: unknown) => ({ account, tokenStorageError: '' })),
-  restoreLastUsedAccount: vi.fn(async () => ({ account: null, needsReLogin: false, keychainError: '' })),
+  restoreLastUsedAccount: vi.fn(async () => ({ account: null, needsReLogin: false, storageError: '' })),
   consumeOfflineRemovedNotice: vi.fn(() => null),
   clearStoredAccounts: vi.fn(async () => {}),
 }));
@@ -69,7 +69,6 @@ vi.mock('../wailsjs/go/main/App', () => ({
     success: true,
     data: { max_memory: 4096, min_memory: 1024, game_dir: '/games/root-a', width: 854, height: 480, java_args: '' },
   })),
-  KeychainStatus: vi.fn(async () => ({ success: true, data: { available: true, backend: 'keychain' } })),
   CancelInstall: vi.fn(async () => ({ success: true })),
   GetDownloadTasks: vi.fn(async () => ({ success: true, data: [] })),
   RetryDownload: vi.fn(async () => ({ success: true })),
@@ -92,7 +91,7 @@ vi.mock('../wailsjs/runtime/runtime', () => ({
 describe('instance library launch flow', () => {
   beforeEach(() => {
     localStorage.clear();
-    vi.mocked(restoreLastUsedAccount).mockResolvedValue({ account: null, needsReLogin: false, keychainError: '' });
+    vi.mocked(restoreLastUsedAccount).mockResolvedValue({ account: null, needsReLogin: false, storageError: '' });
     vi.mocked(saveAccount).mockImplementation(async account => ({ account: account as StoredAccount, tokenStorageError: '' }));
     vi.mocked(LaunchGame).mockClear();
   });
@@ -147,7 +146,7 @@ describe('instance library launch flow', () => {
 
   it('selects the row and keeps it visible when the session is already valid', async () => {
     vi.mocked(restoreLastUsedAccount).mockResolvedValue({
-      account: signedAccount, needsReLogin: false, keychainError: '',
+      account: signedAccount, needsReLogin: false, storageError: '',
     });
     render(<App />);
 
@@ -164,7 +163,7 @@ describe('instance library launch flow', () => {
   // A5: every existing destination stays reachable from the library.
   it('reaches every view from the instance library', async () => {
     vi.mocked(restoreLastUsedAccount).mockResolvedValue({
-      account: signedAccount, needsReLogin: false, keychainError: '',
+      account: signedAccount, needsReLogin: false, storageError: '',
     });
     render(<App />);
     expect(await screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_A})` })).toBeTruthy();

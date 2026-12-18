@@ -573,8 +573,8 @@ func (a *App) DeleteProfileTexture(yggdrasilAccessToken, profileID, textureType 
 //
 // The client walks the public Microsoft OAuth chain (endpoints swappable,
 // defaulting to the local mcmock) and exchanges the resulting Minecraft
-// Services token at the HA side. The MSA refresh token is persisted in the OS
-// keychain alongside the Yggdrasil session tokens.
+// Services token at the HA side. The MSA refresh token is persisted in the local
+// token file alongside the Yggdrasil session tokens.
 
 // MicrosoftBeginDeviceCode starts the MSA device-code flow. The frontend shows
 // the returned user_code + verification_uri, then calls
@@ -595,7 +595,7 @@ func (a *App) MicrosoftBeginDeviceCode() *models.ApiResponse {
 
 // MicrosoftCompleteDeviceCode polls the device-code grant, walks the
 // XBL/XSTS/Minecraft chain, and exchanges the MC token for an HA Yggdrasil
-// session. It returns the session tokens, the MSA refresh token (for keychain
+// session. It returns the session tokens, the MSA refresh token (for token file
 // storage) and the resolved identity; the frontend persists metadata and calls
 // StoreMicrosoftAccountTokens.
 func (a *App) MicrosoftCompleteDeviceCode(deviceCode string, expiresIn, interval int) *models.ApiResponse {
@@ -634,7 +634,7 @@ func (a *App) MicrosoftCompleteDeviceCode(deviceCode string, expiresIn, interval
 }
 
 // StoreMicrosoftAccountTokens persists a Microsoft account's token triple
-// (Yggdrasil access/client + MSA refresh token) in the OS keychain.
+// (Yggdrasil access/client + MSA refresh token) in the token file.
 func (a *App) StoreMicrosoftAccountTokens(id, accessToken, clientToken, msaRefreshToken string) *models.ApiResponse {
 	if id == "" {
 		return &models.ApiResponse{Success: false, Error: "account id is required"}
@@ -669,13 +669,13 @@ func newClientToken() string {
 
 // ==================== Token storage (write / sensitive) ====================
 //
-// Session tokens live in the OS credential store, not in the frontend's
+// Session tokens live in the local token file, not in the frontend's
 // localStorage (ADR-0008). The frontend keeps only non-sensitive account
 // metadata and calls these bindings to persist, load, or drop the token pair
 // of one account. Values are never written to logs.
 
-// StoreAccountTokens persists the token pair of one account in the OS
-// keychain, keyed by the stable account id. Callers treat a failure as
+// StoreAccountTokens persists the token pair of one account in the local
+// token file, keyed by the stable account id. Callers treat a failure as
 // "keep the previous state and warn" — the frontend migration relies on that
 // to stay loss-free.
 func (a *App) StoreAccountTokens(id, accessToken, clientToken string) *models.ApiResponse {
@@ -709,7 +709,7 @@ func (a *App) LoadAccountTokens(id string) *models.ApiResponse {
 }
 
 // DeleteAccountTokens removes the stored token pair of one account. Deleting
-// a missing entry succeeds so account removal cannot fail on a keychain that
+// a missing entry succeeds so account removal cannot fail on a token file that
 // is already clean (or unavailable).
 func (a *App) DeleteAccountTokens(id string) *models.ApiResponse {
 	if id == "" {
@@ -719,30 +719,6 @@ func (a *App) DeleteAccountTokens(id string) *models.ApiResponse {
 		return &models.ApiResponse{Success: false, Error: err.Error()}
 	}
 	return &models.ApiResponse{Success: true}
-}
-
-// KeychainStatus reports whether a credential store is usable on this
-// machine and which one is active. Data is {"available": bool, "error":
-// string, "backend": "keychain"|"file"|""}; the frontend shows a persistent
-// warning when nothing is usable, and an informational notice when the
-// automatic file fallback (ADR-0010) is active instead of the OS keychain.
-func (a *App) KeychainStatus() *models.ApiResponse {
-	backend := ""
-	if br, ok := a.tokenStore.(interface{ Backend() string }); ok {
-		backend = br.Backend()
-	}
-	if err := a.tokenStore.Available(); err != nil {
-		return &models.ApiResponse{Success: true, Data: map[string]interface{}{
-			"available": false,
-			"error":     err.Error(),
-			"backend":   backend,
-		}}
-	}
-	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
-		"available": true,
-		"error":     "",
-		"backend":   backend,
-	}}
 }
 
 // ==================== Download (write, streaming) ====================

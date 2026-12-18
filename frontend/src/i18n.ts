@@ -472,12 +472,10 @@ const en = {
     'NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.',
   'app.offlineRemoved':
     'Offline accounts are no longer supported and were removed during this update ({usernames}). Please sign in with your Armorial account.',
-  'app.keychainUnavailable':
-    'The system credential store is unavailable on this machine. Session tokens cannot be stored securely; sign-in may need to be repeated and tokens may remain in fallback storage. ({error})',
+  'app.storageUnavailable':
+    'Could not access the local session file. ({error})',
   'app.tokenStorageWarning':
-    'Signed in, but the session tokens could not be stored in the system credential store ({error}). This session works, but you may need to sign in again next time.',
-  'app.keychainFallback':
-    'This device has no usable OS keychain, so session tokens are kept in a local file (tokens.json) beside the launcher data. Keep that folder private.',
+    'Signed in, but the session tokens could not be stored in the local session file ({error}). This session works, but you may need to sign in again next time.',
 
   // Match handoff (INTEROP-SPEC)
   'handoff.title': 'Match found',
@@ -984,9 +982,8 @@ const zh: Record<I18nKey, string> = {
   // App shell notices (ADR-0008)
   'app.disclaimer': '本产品并非 Minecraft 官方产品，未获得 Mojang 或 Microsoft 的认可，也与二者无关。',
   'app.offlineRemoved': '已不再支持离线账号，本次更新已将其移除（{usernames}）。请使用你的 Armorial 账号登录。',
-  'app.keychainUnavailable': '本机系统凭据存储不可用，无法安全保存会话令牌；可能需要重复登录，且令牌会留在回退存储中。（{error}）',
-  'app.tokenStorageWarning': '已登录，但会话令牌无法写入系统凭据存储（{error}）。本次会话可用，但下次可能需要重新登录。',
-  'app.keychainFallback': '该设备没有可用的系统密钥环，会话令牌保存在启动器数据目录旁的本地文件（tokens.json）中，请确保该目录私密。',
+  'app.storageUnavailable': '无法访问本地会话文件。（{error}）',
+  'app.tokenStorageWarning': '已登录，但会话令牌无法写入本地会话文件（{error}）。本次会话可用，但下次可能需要重新登录。',
 
   // Match handoff (INTEROP-SPEC)
   'handoff.title': '已匹配到对局',

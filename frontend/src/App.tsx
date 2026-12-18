@@ -41,7 +41,6 @@ import {
   DismissHandoff,
   GetInstalledVersions,
   LaunchGame,
-  KeychainStatus,
   CancelInstall,
   GetDownloadTasks,
   RetryDownload,
@@ -112,10 +111,9 @@ export default function App() {
   const [joinError, setJoinError] = useState('');
 
   // One-shot notices (ADR-0008): offline accounts removed by the storage
-  // migration, keychain availability, and token-storage warnings.
+  // migration, token file availability, and token-storage warnings.
   const [offlineRemoved, setOfflineRemoved] = useState<string[] | null>(null);
-  const [keychainError, setKeychainError] = useState('');
-  const [keychainFallback, setKeychainFallback] = useState(false);
+  const [storageError, setStorageError] = useState('');
   const [tokenStorageWarning, setTokenStorageWarning] = useState('');
   const update = useUpdateStatus();
 
@@ -123,32 +121,17 @@ export default function App() {
     // Restore the last-used account. HRPAuth tokens are validated
     // silently and refreshed when stale; if both fail the login view opens so
     // the user is prompted to sign in again (PENDING-DECISIONS #11).
-    restoreLastUsedAccount().then(({ account, needsReLogin, keychainError: migrationError }) => {
+    restoreLastUsedAccount().then(({ account, needsReLogin, storageError: migrationError }) => {
       setCurrentAccount(account);
       if (needsReLogin) {
         setShowLogin(true);
       }
       if (migrationError) {
-        setKeychainError(migrationError);
+        setStorageError(migrationError);
       }
     }).finally(() => setAccountsReady(true));
 
-    // Surface the one-shot offline-removal notice left by the migration and
-    // probe the OS credential store once; both degrade readably instead of
-    // failing silently (ADR-0008).
     setOfflineRemoved(consumeOfflineRemovedNotice());
-    KeychainStatus()
-      .then(result => {
-        if (!result.success || !result.data) return;
-        if (result.data.backend === 'file') {
-          // Automatic keychain-to-file fallback (ADR-0010): informational,
-          // not an error — sessions persist in tokens.json.
-          setKeychainFallback(true);
-        } else if (result.data.available === false) {
-          setKeychainError(String(result.data.error || 'unknown error'));
-        }
-      })
-      .catch(() => {});
   }, []);
 
   // Launch diagnostics (spec 0012 §8): the session diary is re-read on mount so
@@ -248,7 +231,7 @@ export default function App() {
       setJoinError(t('handoff.accountMismatch'));
       return;
     }
-    // Tokens are hydrated from the keychain; a session without them cannot
+    // Tokens are hydrated from the token file; a session without them cannot
     // join — send the user to sign in instead of launching a doomed game.
     if (!account.accessToken || !account.clientToken) {
       setShowLogin(true);
@@ -612,16 +595,9 @@ export default function App() {
                 </Callout>
               </div>
             )}
-            {keychainError && (
+            {storageError && (
               <div className="mb-4">
-                <Callout tone="danger">{t('app.keychainUnavailable', { error: keychainError })}</Callout>
-              </div>
-            )}
-            {keychainFallback && (
-              <div className="mb-4">
-                <Callout tone="info" onDismiss={() => setKeychainFallback(false)}>
-                  {t('app.keychainFallback')}
-                </Callout>
+                <Callout tone="danger">{t('app.storageUnavailable', { error: storageError })}</Callout>
               </div>
             )}
             {tokenStorageWarning && (

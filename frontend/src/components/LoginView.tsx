@@ -27,7 +27,7 @@ export interface LoggedInAccount {
   // same HA account.
   authType: 'hrpauth' | 'microsoft';
   // Present only for Microsoft logins: the MSA refresh token that the app
-  // shell persists to the OS keychain (90-day rolling, ADR-0007). It never
+  // shell persists to the token file (90-day rolling, ADR-0007). It never
   // reaches localStorage.
   msaRefreshToken?: string;
 }

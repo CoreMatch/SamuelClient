@@ -5,7 +5,7 @@ import { LoadAccountTokens, DeleteAccountTokens } from '../../wailsjs/go/main/Ap
 import { ACCOUNTS_STORAGE_KEY } from '../accountStorage';
 
 // The Wails bindings are replaced with test doubles; the account manager
-// must never reach a real backend or a real keychain. (accountStorage also
+// must never reach a real backend or a real token file. (accountStorage also
 // imports the validate/refresh/store bindings — mock those too so nothing
 // reaches a real backend.)
 vi.mock('../../wailsjs/go/main/App', () => ({
@@ -58,7 +58,7 @@ describe('AccountManager', () => {
     expect(await screen.findByText('No accounts')).toBeTruthy();
   });
 
-  it('hydrates keychain tokens and marks last used on selection', async () => {
+  it('hydrates token file tokens and marks last used on selection', async () => {
     seedAccounts();
     mockLoad.mockResolvedValue({
       success: true,
@@ -84,7 +84,7 @@ describe('AccountManager', () => {
     expect(stored.find((a: { id: string }) => a.id === 'a2').lastUsed ?? false).toBe(false);
   });
 
-  it('asks for a re-login when the keychain has no tokens for the account', async () => {
+  it('asks for a re-login when the token file has no tokens for the account', async () => {
     seedAccounts();
     mockLoad.mockResolvedValue({ success: false, data: null, error: 'not found' });
     const onSelectAccount = vi.fn();
@@ -108,7 +108,7 @@ describe('AccountManager', () => {
     expect(mockLoad).not.toHaveBeenCalled();
   });
 
-  it('deletes the metadata and the keychain entry after confirmation', async () => {
+  it('deletes the metadata and the token file entry after confirmation', async () => {
     seedAccounts();
     render(<AccountManager onSelectAccount={vi.fn()} onAddAccount={vi.fn()} />);
 

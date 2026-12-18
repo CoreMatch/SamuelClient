@@ -31,7 +31,7 @@ vi.mock('./components/HandoffBanner', () => ({ default: () => null }));
 
 vi.mock('./accountStorage', () => ({
   saveAccount: vi.fn(async (account: unknown) => ({ account, tokenStorageError: '' })),
-  restoreLastUsedAccount: vi.fn(async () => ({ account: null, needsReLogin: false, keychainError: '' })),
+  restoreLastUsedAccount: vi.fn(async () => ({ account: null, needsReLogin: false, storageError: '' })),
   consumeOfflineRemovedNotice: vi.fn(() => null),
   clearStoredAccounts: vi.fn(async () => {}),
 }));
@@ -49,7 +49,6 @@ vi.mock('../wailsjs/go/main/App', () => ({
   GetGameDirs: vi.fn(async () => ({ success: true, data: { dirs: [] } })),
   LaunchGame: vi.fn(async () => ({ success: true, data: { pid: 4242, launch_id: 'launch-aaaa' } })),
   OpenGameDir: vi.fn(async () => ({ success: true })),
-  KeychainStatus: vi.fn(async () => ({ success: true, data: { available: true, backend: 'test' } })),
   GetAppInfo: vi.fn(async () => ({ success: true, data: { version: '0.0.0' } })),
   CheckForUpdates: vi.fn(async () => ({ success: false, error: 'offline' })),
   CancelInstall: vi.fn(async () => ({ success: true })),
@@ -109,7 +108,7 @@ beforeEach(() => {
   localStorage.clear();
   eventListeners.clear();
   vi.mocked(restoreLastUsedAccount).mockResolvedValue({
-    account: signedAccount, needsReLogin: false, keychainError: '',
+    account: signedAccount, needsReLogin: false, storageError: '',
   });
   vi.mocked(GetInstalledVersions).mockResolvedValue({
     success: true, data: { versions: [disk('1.20.4', ROOT_A), disk('1.20.5', ROOT_B)] }, error: '',

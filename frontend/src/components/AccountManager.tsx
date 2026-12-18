@@ -36,9 +36,9 @@ export default function AccountManager({ onSelectAccount, onAddAccount }: Accoun
     try {
       const migration = await migrateAccountsIfNeeded();
       if (!migration.done) {
-        // Tokens could not move to the keychain; the old records are intact
+        // Tokens could not move to the token file; the old records are intact
         // and nothing is lost — surface the reason instead of failing quiet.
-        setStorageWarning(migration.keychainError);
+        setStorageWarning(migration.storageError);
       }
       const stored = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
       if (stored) {
@@ -67,7 +67,7 @@ export default function AccountManager({ onSelectAccount, onAddAccount }: Accoun
       return;
     }
     setLegacyNotice('');
-    // Tokens live in the OS keychain (ADR-0008); hydrate them before handing
+    // Tokens live in the token file (ADR-0008); hydrate them before handing
     // the account to the launch flow. A miss means the session is gone — ask
     // for a fresh sign-in instead of selecting a dead account.
     const tokens = await loadAccountTokens(account.id);
@@ -91,7 +91,7 @@ export default function AccountManager({ onSelectAccount, onAddAccount }: Accoun
 
   const handleConfirmDelete = async () => {
     if (accountToDelete) {
-      // Drop the keychain entry as well as the metadata; best-effort by
+      // Drop the token file entry as well as the metadata; best-effort by
       // design (deleteAccountTokens never throws).
       await deleteAccountTokens(accountToDelete.id);
       const newAccounts = accounts.filter(acc => acc.id !== accountToDelete.id);
@@ -117,7 +117,7 @@ export default function AccountManager({ onSelectAccount, onAddAccount }: Accoun
       {storageWarning && (
         <div className="mb-4">
           <Callout tone="danger" onDismiss={() => setStorageWarning('')}>
-            {t('app.keychainUnavailable', { error: storageWarning })}
+            {t('app.storageUnavailable', { error: storageWarning })}
           </Callout>
         </div>
       )}

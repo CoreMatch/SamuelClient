@@ -19,7 +19,7 @@ import {
 } from './accountStorage';
 
 // The Wails bindings are replaced with test doubles; account storage must
-// never reach a real backend or a real keychain.
+// never reach a real backend or a real token file.
 vi.mock('../wailsjs/go/main/App', () => ({
   HRPAuthValidate: vi.fn(),
   HRPAuthRefresh: vi.fn(),
@@ -79,16 +79,16 @@ beforeEach(() => {
 });
 
 describe('migrateAccountsIfNeeded (schema 2 -> 3)', () => {
-  it('moves hrpauth tokens to the keychain, removes offline accounts, strips tokens from localStorage', async () => {
+  it('moves hrpauth tokens to the token file, removes offline accounts, strips tokens from localStorage', async () => {
     localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
 
     const outcome = await migrateAccountsIfNeeded();
 
     expect(outcome.done).toBe(true);
     expect(outcome.removedOffline).toEqual(['bob']);
-    expect(outcome.keychainError).toBe('');
+    expect(outcome.storageError).toBe('');
 
-    // Only the usable hrpauth account's tokens move to the keychain — the
+    // Only the usable hrpauth account's tokens move to the token file — the
     // legacy record's tokens are dropped, never stored.
     expect(mockStore).toHaveBeenCalledTimes(1);
     expect(mockStore).toHaveBeenCalledWith('1', 'at-alice', 'ct-alice');
@@ -125,15 +125,15 @@ describe('migrateAccountsIfNeeded (schema 2 -> 3)', () => {
     expect(backupKeys.length).toBe(1);
   });
 
-  it('leaves legacy storage untouched when the keychain rejects a token (loss-free rollback)', async () => {
+  it('leaves legacy storage untouched when the token file rejects a token (loss-free rollback)', async () => {
     localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
     localStorage.setItem('accounts_schema', '2');
-    mockStore.mockResolvedValue({ success: false, data: null, error: 'keychain locked' });
+    mockStore.mockResolvedValue({ success: false, data: null, error: 'token file locked' });
 
     const outcome = await migrateAccountsIfNeeded();
 
     expect(outcome.done).toBe(false);
-    expect(outcome.keychainError).toBe('keychain locked');
+    expect(outcome.storageError).toBe('token file locked');
     // Old records intact: tokens still inline, offline still present, schema
     // unchanged — the migration will retry on next start.
     expect(JSON.parse(localStorage.getItem(ACCOUNTS_STORAGE_KEY) ?? '[]')).toHaveLength(3);
@@ -142,10 +142,10 @@ describe('migrateAccountsIfNeeded (schema 2 -> 3)', () => {
     expect(localStorage.getItem('offline_accounts_removed_v3')).toBeNull();
   });
 
-  it('recovers on retry after the keychain becomes available', async () => {
+  it('recovers on retry after the token file becomes available', async () => {
     localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
     localStorage.setItem('accounts_schema', '2');
-    mockStore.mockResolvedValueOnce({ success: false, data: null, error: 'keychain locked' });
+    mockStore.mockResolvedValueOnce({ success: false, data: null, error: 'token file locked' });
 
     const failed = await migrateAccountsIfNeeded();
     expect(failed.done).toBe(false);
@@ -160,7 +160,7 @@ describe('migrateAccountsIfNeeded (schema 2 -> 3)', () => {
 
   it('treats empty storage as a fresh schema-3 install', async () => {
     const outcome = await migrateAccountsIfNeeded();
-    expect(outcome).toEqual({ done: true, removedOffline: [], keychainError: '' });
+    expect(outcome).toEqual({ done: true, removedOffline: [], storageError: '' });
     expect(localStorage.getItem('accounts_schema')).toBe('3');
     expect(mockStore).not.toHaveBeenCalled();
   });
@@ -176,7 +176,7 @@ describe('restoreLastUsedAccount (schema 3)', () => {
     localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(metadata));
   });
 
-  it('hydrates tokens from the keychain and validates them', async () => {
+  it('hydrates tokens from the token file and validates them', async () => {
     mockLoad.mockResolvedValue({
       success: true,
       data: { accessToken: 'kc-access', clientToken: 'kc-client' },
@@ -193,16 +193,16 @@ describe('restoreLastUsedAccount (schema 3)', () => {
     expect(readStored()[0].accessToken).toBeUndefined();
   });
 
-  it('prompts re-login when the keychain has no entry for the account', async () => {
+  it('prompts re-login when the token file has no entry for the account', async () => {
     mockLoad.mockResolvedValue({ success: false, data: null, error: 'token entry not found' });
 
     const result = await restoreLastUsedAccount();
 
-    expect(result).toEqual({ account: null, needsReLogin: true, keychainError: '' });
+    expect(result).toEqual({ account: null, needsReLogin: true, storageError: '' });
     expect(mockValidate).not.toHaveBeenCalled();
   });
 
-  it('refreshes a stale token and writes the refreshed pair back to the keychain', async () => {
+  it('refreshes a stale token and writes the refreshed pair back to the token file', async () => {
     mockLoad.mockResolvedValue({
       success: true,
       data: { accessToken: 'kc-access', clientToken: 'kc-client' },
@@ -250,17 +250,17 @@ describe('restoreLastUsedAccount (schema 3)', () => {
     expect(mockLoad).not.toHaveBeenCalled();
   });
 
-  it('reports the keychain error and asks for re-login when the migration cannot complete', async () => {
+  it('reports the token file error and asks for re-login when the migration cannot complete', async () => {
     // Roll back to a schema-2 record so the migration runs during restore.
     localStorage.setItem('accounts_schema', '2');
     localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
-    mockStore.mockResolvedValue({ success: false, data: null, error: 'secret service down' });
+    mockStore.mockResolvedValue({ success: false, data: null, error: 'file unavailable' });
 
     const result = await restoreLastUsedAccount();
 
     expect(result.account).toBeNull();
     expect(result.needsReLogin).toBe(true);
-    expect(result.keychainError).toBe('secret service down');
+    expect(result.storageError).toBe('file unavailable');
     // Nothing was lost.
     expect(readStored()).toHaveLength(3);
   });
@@ -271,7 +271,7 @@ describe('saveAccount (schema 3)', () => {
     localStorage.setItem('accounts_schema', '3');
   });
 
-  it('stores tokens in the keychain and keeps localStorage metadata-only', async () => {
+  it('stores tokens in the token file and keeps localStorage metadata-only', async () => {
     const { account, tokenStorageError } = await saveAccount({
       username: 'dave',
       uuid: 'p4',
@@ -337,7 +337,7 @@ describe('saveAccount (schema 3)', () => {
   });
 
   it('reports a token storage failure without losing the metadata', async () => {
-    mockStore.mockResolvedValue({ success: false, data: null, error: 'keychain locked' });
+    mockStore.mockResolvedValue({ success: false, data: null, error: 'token file locked' });
 
     const { tokenStorageError } = await saveAccount({
       username: 'erin',
@@ -347,11 +347,11 @@ describe('saveAccount (schema 3)', () => {
       authType: 'hrpauth',
     });
 
-    expect(tokenStorageError).toBe('keychain locked');
+    expect(tokenStorageError).toBe('token file locked');
     expect(readStored()).toHaveLength(1);
   });
 
-  it('routes Microsoft accounts through the triple-token keychain binding (ADR-0007)', async () => {
+  it('routes Microsoft accounts through the triple-token token file binding (ADR-0007)', async () => {
     const { account, tokenStorageError } = await saveAccount({
       username: 'SteveMS',
       uuid: 'uuid-ms',
@@ -375,7 +375,7 @@ describe('saveAccount (schema 3)', () => {
 });
 
 describe('deleteAccountTokens', () => {
-  it('forwards to the keychain binding', async () => {
+  it('forwards to the token file binding', async () => {
     await deleteAccountTokens('acc-9');
     expect(mockDelete).toHaveBeenCalledWith('acc-9');
   });

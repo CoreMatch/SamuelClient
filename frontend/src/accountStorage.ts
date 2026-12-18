@@ -2,10 +2,10 @@
 // files so they only export React components (react-refresh requirement).
 //
 // Storage split (ADR-0008): localStorage keeps non-sensitive account
-// metadata only (schema 3); session tokens live in the OS keychain behind the
+// metadata only (schema 3); session tokens live in the token file behind the
 // Go bindings (StoreAccountTokens / LoadAccountTokens / DeleteAccountTokens).
 // Migration from schema 2 (tokens inline in localStorage, offline accounts
-// present) is idempotent and loss-free: any keychain failure aborts the
+// present) is idempotent and loss-free: any token file failure aborts the
 // migration and leaves the old records untouched.
 
 import {
@@ -39,7 +39,7 @@ export interface StoredAccount {
   legacy?: boolean;
   // accessToken is always the HA Yggdrasil session token, including for
   // Microsoft logins after the MC token has been exchanged. OAuth refresh
-  // credentials remain in the OS keychain and are never exposed here.
+  // credentials remain in the token file and are never exposed here.
   // Session tokens are in-memory only since schema 3 (ADR-0008); stripTokens()
   // guards every persistence path.
   accessToken?: string;
@@ -60,9 +60,9 @@ export interface MigrationOutcome {
   // Usernames of offline accounts removed by this migration run (empty when
   // none were present or the run was a no-op).
   removedOffline: string[];
-  // Non-empty when the keychain rejected a token during migration; the old
+  // Non-empty when the token file rejected a token during migration; the old
   // storage was left untouched and the migration will retry next start.
-  keychainError: string;
+  storageError: string;
 }
 
 interface LegacyStoredAccount {
@@ -120,9 +120,9 @@ function readRawAccounts(): LegacyStoredAccount[] {
 //     re-typed to 'hrpauth'; any other server stays marked legacy,
 //   - offline accounts are removed (their usernames land in a one-shot
 //     notice),
-//   - remaining tokens move into the OS keychain and are stripped from
+//   - remaining tokens move into the token file and are stripped from
 //     localStorage.
-// Any keychain failure aborts the whole migration without touching the
+// Any token file failure aborts the whole migration without touching the
 // existing storage, so a retry finds the same state and no account is lost.
 export function migrateAccountsIfNeeded(): Promise<MigrationOutcome> {
   if (migrationInFlight) return migrationInFlight;
@@ -133,7 +133,7 @@ export function migrateAccountsIfNeeded(): Promise<MigrationOutcome> {
 }
 
 async function runMigration(): Promise<MigrationOutcome> {
-  const noop: MigrationOutcome = { done: true, removedOffline: [], keychainError: '' };
+  const noop: MigrationOutcome = { done: true, removedOffline: [], storageError: '' };
   if (localStorage.getItem(ACCOUNTS_SCHEMA_KEY) === ACCOUNTS_SCHEMA_VERSION) {
     return noop;
   }
@@ -166,7 +166,7 @@ async function runMigration(): Promise<MigrationOutcome> {
     .map(acc => acc.username ?? '');
   const kept = converged.filter(acc => !(acc.authType === 'offline' && !acc.legacy));
 
-  // Step 3 — move surviving tokens into the keychain before touching
+  // Step 3 — move surviving tokens into the token file before touching
   // localStorage. Legacy (unusable) records drop their tokens without
   // storing them. Any failure aborts with the old storage intact.
   for (const acc of kept) {
@@ -174,18 +174,18 @@ async function runMigration(): Promise<MigrationOutcome> {
     try {
       const result = await StoreAccountTokens(acc.id ?? '', acc.accessToken, acc.clientToken ?? '');
       if (!result.success) {
-        return { done: false, removedOffline: [], keychainError: result.error || 'keychain store failed' };
+        return { done: false, removedOffline: [], storageError: result.error || 'token file store failed' };
       }
     } catch (err) {
       return {
         done: false,
         removedOffline: [],
-        keychainError: err instanceof Error ? err.message : 'keychain store failed',
+        storageError: err instanceof Error ? err.message : 'token file store failed',
       };
     }
   }
 
-  // Step 4 — everything is persisted in the keychain; rewrite the metadata.
+  // Step 4 — everything is persisted in the token file; rewrite the metadata.
   localStorage.setItem(`${ACCOUNTS_STORAGE_KEY}.backup-${Date.now()}`, raw);
   const metadata: StoredAccount[] = kept.map(acc =>
     stripTokens({
@@ -202,7 +202,7 @@ async function runMigration(): Promise<MigrationOutcome> {
   if (removedOffline.length > 0) {
     localStorage.setItem(OFFLINE_REMOVED_KEY, JSON.stringify(removedOffline));
   }
-  return { done: true, removedOffline, keychainError: '' };
+  return { done: true, removedOffline, storageError: '' };
 }
 
 // consumeOfflineRemovedNotice returns the usernames of offline accounts the
@@ -221,13 +221,13 @@ export function consumeOfflineRemovedNotice(): string[] | null {
 
 export interface SaveAccountResult {
   account: StoredAccount;
-  // Non-empty when the tokens could not be stored in the keychain. The
+  // Non-empty when the tokens could not be stored in the token file. The
   // account metadata is still persisted and the session keeps working
   // in-memory; the caller should surface a warning.
   tokenStorageError: string;
 }
 
-// Save a new account to storage: tokens go to the keychain, metadata to
+// Save a new account to storage: tokens go to the token file, metadata to
 // localStorage. Microsoft logins pass msaRefreshToken, which is persisted
 // alongside the session pair (ADR-0007) but never touches localStorage.
 export async function saveAccount(
@@ -237,7 +237,7 @@ export async function saveAccount(
   const accounts = readStoredMetadata();
 
   // Resolve the stable id first: an existing record with the same
-  // username+authType keeps its id, and the keychain entry must be written
+  // username+authType keeps its id, and the token file entry must be written
   // under exactly that id so metadata and tokens never diverge.
   const existing = accounts.find(
     acc => acc.username === account.username && acc.authType === account.authType,
@@ -267,10 +267,10 @@ export async function saveAccount(
           )
         : await StoreAccountTokens(newAccount.id, newAccount.accessToken, newAccount.clientToken ?? '');
       if (!result.success) {
-        tokenStorageError = result.error || 'keychain store failed';
+        tokenStorageError = result.error || 'token file store failed';
       }
     } catch (err) {
-      tokenStorageError = err instanceof Error ? err.message : 'keychain store failed';
+      tokenStorageError = err instanceof Error ? err.message : 'token file store failed';
     }
   }
 
@@ -304,8 +304,8 @@ export function persistAccountsMetadata(accounts: StoredAccount[]): void {
   localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts.map(stripTokens)));
 }
 
-// deleteAccountTokens removes the keychain entry of one account. Best-effort
-// by design: deleting an account must not fail because the keychain is
+// deleteAccountTokens removes the token file entry of one account. Best-effort
+// by design: deleting an account must not fail because the token file is
 // already clean or momentarily unreachable.
 export async function deleteAccountTokens(id: string): Promise<void> {
   try {
@@ -324,7 +324,7 @@ export async function clearStoredAccounts(extraAccountIDs: string[] = []): Promi
   persistAccountsMetadata([]);
 }
 
-// loadAccountTokens hydrates one account's tokens from the keychain; null
+// loadAccountTokens hydrates one account's tokens from the token file; null
 // when nothing is stored or the backend is unreachable.
 export async function loadAccountTokens(
   id: string,
@@ -348,37 +348,37 @@ export interface RestoredAccount {
   // True when a stored HRPAuth account failed token loading, validation and
   // refresh; the caller should prompt the user to log in again.
   needsReLogin: boolean;
-  // Non-empty when the migration could not move tokens into the keychain;
+  // Non-empty when the migration could not move tokens into the token file;
   // the caller should surface a warning (tokens are still in legacy storage
   // and no account was lost).
-  keychainError: string;
+  storageError: string;
 }
 
 // Restore the last-used account, silently validating HRPAuth tokens and
 // refreshing them when stale (PENDING-DECISIONS #11). Tokens are read from
-// and written back to the OS keychain; localStorage never sees them. Legacy
+// and written back to the token file; localStorage never sees them. Legacy
 // accounts are skipped (they stay listed for the user to see). Never throws:
 // any binding or storage error degrades to "no account" instead of breaking
 // startup.
 export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
   const migration = await migrateAccountsIfNeeded();
   if (!migration.done) {
-    // Tokens could not move to the keychain; the legacy records are intact.
+    // Tokens could not move to the token file; the legacy records are intact.
     // Degrade to "no account" with a visible reason instead of reading
     // plaintext tokens from localStorage.
-    return { account: null, needsReLogin: true, keychainError: migration.keychainError };
+    return { account: null, needsReLogin: true, storageError: migration.storageError };
   }
 
   const accounts = readStoredMetadata();
   const lastUsed = accounts.find(acc => acc.lastUsed && !acc.legacy)
     ?? accounts.find(acc => !acc.legacy);
   if (!lastUsed) {
-    return { account: null, needsReLogin: false, keychainError: '' };
+    return { account: null, needsReLogin: false, storageError: '' };
   }
 
   const tokens = await loadAccountTokens(lastUsed.id);
   if (!tokens) {
-    return { account: null, needsReLogin: true, keychainError: '' };
+    return { account: null, needsReLogin: true, storageError: '' };
   }
 
   const hydrated: StoredAccount = { ...lastUsed, ...tokens };
@@ -391,7 +391,7 @@ export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
     console.error('Failed to validate account token:', err);
   }
   if (valid) {
-    return { account: hydrated, needsReLogin: false, keychainError: '' };
+    return { account: hydrated, needsReLogin: false, storageError: '' };
   }
 
   // Token invalid or unreachable: try to refresh it.
@@ -401,7 +401,7 @@ export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
       const data = refreshed.data as { accessToken?: string; clientToken?: string };
       const nextAccess = data.accessToken || tokens.accessToken;
       const nextClient = data.clientToken || tokens.clientToken;
-      // Write the refreshed pair back to the keychain; a failure only costs
+      // Write the refreshed pair back to the token file; a failure only costs
       // the next-launch silent restore, never the current session.
       try {
         await StoreAccountTokens(hydrated.id, nextAccess, nextClient);
@@ -411,12 +411,12 @@ export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
       return {
         account: { ...hydrated, accessToken: nextAccess, clientToken: nextClient },
         needsReLogin: false,
-        keychainError: '',
+        storageError: '',
       };
     }
   } catch (err) {
     console.error('Failed to refresh account token:', err);
   }
 
-  return { account: null, needsReLogin: true, keychainError: '' };
+  return { account: null, needsReLogin: true, storageError: '' };
 }

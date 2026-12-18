@@ -83,12 +83,9 @@ func NewApp() *App {
 		bmclService:      services.NewBMCLAPIService(),
 		launcherService:  services.NewLauncherService(),
 		javaRepo:         repository.NewJavaRepository(),
-		tokenStore: services.NewFallbackTokenStore(
-			services.NewKeychainTokenStore(),
-			services.NewFileTokenStore(filepath.Join(database.DataDir(), "tokens.json")),
-		),
-		installCancels: map[string]*installCancel{},
-		updateStatus:   UpdateStatus{State: "idle"},
+		tokenStore:       services.NewFileTokenStore(filepath.Join(database.DataDir(), "tokens.json")),
+		installCancels:   map[string]*installCancel{},
+		updateStatus:     UpdateStatus{State: "idle"},
 	}
 }
 

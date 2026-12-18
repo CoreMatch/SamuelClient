@@ -230,7 +230,7 @@ export default function HomeView({
       setError(t('play.selectVersionAccount'));
       return;
     }
-    // Tokens are hydrated from the OS keychain (ADR-0008); a session without
+    // Tokens are hydrated from the token file (ADR-0008); a session without
     // them must re-authenticate instead of launching.
     if (sessionGap(currentAccount)) {
       setError(t('profile.sessionExpired'));
