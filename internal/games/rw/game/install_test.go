@@ -75,6 +75,9 @@ func TestEnhancedEnvironmentIgnoresJVMAndLoaderOverrides(t *testing.T) {
 }
 
 func TestSecondSteamLibrary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Steam discovery checks Linux shell executable permissions")
+	}
 	home := t.TempDir()
 	primary := filepath.Join(home, ".local/share/Steam/steamapps")
 	library := filepath.Join(home, "Steam Library")
