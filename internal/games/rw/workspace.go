@@ -50,6 +50,27 @@ func save(key, value string) error {
 	return repository.NewSettingRepository().Set(key, value, "string", "Rusted Warfare")
 }
 
+func profileKey(subject string) string { return "rw.gyllir.mcnb.dev.profile." + subject }
+
+func (a *Workspace) SelectProfile(ctx context.Context, auth *session.Client, subject, id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	profiles, err := Profiles(ctx, auth, subject)
+	if err != nil {
+		return err
+	}
+	for _, p := range profiles {
+		if p.ID == id {
+			owner, err := auth.Subject()
+			if err != nil || owner != subject {
+				return session.ErrLoginRequired
+			}
+			return save(profileKey(subject), id)
+		}
+	}
+	return errors.New("请重新选择铁锈战争角色")
+}
+
 func (a *Workspace) reap() {
 	if a.running == nil {
 		return
@@ -89,7 +110,7 @@ func (a *Workspace) State(subject string) State {
 		}
 	}
 	installation, err := game.FindInstallation(a.dir)
-	return State{Supported: true, Directory: a.dir, Installed: err == nil, Compatible: err == nil && game.HasAgent() && installation.CheckOnlineRuntime() == nil, Running: a.gameRunning(), Issue: a.exitIssue, Selected: setting("rw.gyllir.mcnb.dev.profile." + subject)}
+	return State{Supported: true, Directory: a.dir, Installed: err == nil, Compatible: err == nil && game.HasAgent() && installation.CheckOnlineRuntime() == nil, Running: a.gameRunning(), Issue: a.exitIssue, Selected: setting(profileKey(subject))}
 }
 
 func discover() string {
@@ -166,9 +187,6 @@ func (a *Workspace) Launch(ctx context.Context, auth *session.Client, subject, m
 			a.running, err = installation.StartArmorial(ctx, root, cred, lock)
 			return err
 		})
-		if err == nil {
-			_ = save("rw.gyllir.mcnb.dev.profile."+subject, id)
-		}
 		return err
 	default:
 		return errors.New("unknown launch mode")

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FolderOpen, Play, RefreshCw } from 'lucide-react';
 import { ChooseWarfareDirectory, DesktopAccount, DesktopLogin, DesktopLogout,
-  LaunchWarfare, SaveWarfareProfile, WarfareProfiles, WarfareState } from '../../wailsjs/go/main/App';
+  LaunchWarfare, SaveWarfareProfile, SelectWarfareProfile, WarfareProfiles, WarfareState } from '../../wailsjs/go/main/App';
 import type { rw } from '../../wailsjs/go/models';
 import { Button } from '../ui/button';
 import { Callout } from '../ui/callout';
@@ -73,6 +73,7 @@ export default function Warfare({ onLogout }: { onLogout: () => void }) {
     void run(async () => {
       const saved = await SaveWarfareProfile(owner, profile, name);
       setName('');
+      await SelectWarfareProfile(owner, saved);
       await load(saved);
     });
   }
@@ -109,7 +110,13 @@ export default function Warfare({ onLogout }: { onLogout: () => void }) {
         {zh ? '在浏览器中登录 Armorial' : 'Sign in to Armorial in your browser'}
       </Button> : <>
         <div className="flex gap-3">
-          <select aria-label={zh ? '游戏角色' : 'Profile'} className="min-w-0 flex-1 rounded-md border border-edge bg-raised px-3 text-ink" disabled={busy} value={id} onChange={e => setId(e.target.value)}>
+          <select aria-label={zh ? '游戏角色' : 'Profile'} className="min-w-0 flex-1 rounded-md border border-edge bg-raised px-3 text-ink" disabled={busy} value={id} onChange={e => {
+            const next = e.target.value;
+            if (next) void run(async () => {
+              await SelectWarfareProfile(owner, next);
+              setId(next);
+            });
+          }}>
             <option value="">{zh ? '选择角色' : 'Choose a profile'}</option>
             {profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>

@@ -51,6 +51,10 @@ func (a *App) WarfareProfiles(subject string) ([]rw.Profile, error) {
 	return rw.Profiles(a.ctx, a.desktop, subject)
 }
 
+func (a *App) SelectWarfareProfile(subject, id string) error {
+	return a.warfare.SelectProfile(a.ctx, a.desktop, subject, id)
+}
+
 func (a *App) SaveWarfareProfile(subject, id, name string) (string, error) {
 	return rw.SaveProfile(a.ctx, a.desktop, subject, id, name)
 }
