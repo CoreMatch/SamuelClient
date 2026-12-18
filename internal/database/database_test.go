@@ -230,3 +230,23 @@ func TestSessionLocationSurvivesPermissionChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestExistingSessionDeterminesDataDirectory(t *testing.T) {
+	portable, home := t.TempDir(), t.TempDir()
+	exe := filepath.Join(portable, "SamuelClient")
+	if chooseDataDir(exe, home) != portable {
+		t.Fatal("clean portable install")
+	}
+	for _, dir := range []string{home, portable} {
+		auth := filepath.Join(dir, "auth")
+		if err := os.Mkdir(auth, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(auth, "session.json"), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if chooseDataDir(exe, home) != dir {
+			t.Fatal("bypassed established session after permission change")
+		}
+	}
+}
