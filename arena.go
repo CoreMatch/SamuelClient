@@ -55,7 +55,7 @@ type delivery struct {
 func (h arenaHost) Handoff(ctx context.Context, owner string, data []byte) (string, error) {
 	var payload interop.HandoffPayload
 	now := time.Now()
-	if ipc.Decode(data, &payload) != nil || payload.Version != interop.BedWarsVersion || payload.Nonce == "" || payload.Validate(now) != nil {
+	if ipc.Decode(data, &payload) != nil || payload.Version == interop.ProtocolVersion && (payload.Match.GroupID != 0 || payload.Match.ProfileUUID != "") || payload.Nonce == "" || payload.Validate(now) != nil {
 		return "", ipc.ErrAssignment
 	}
 	created, err := time.Parse(time.RFC3339, payload.CreatedAt)

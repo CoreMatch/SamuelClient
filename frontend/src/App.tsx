@@ -261,7 +261,7 @@ export default function App() {
       }
 
       const result = await LaunchGame({
-        handoff_id: bedWars ? handoff.handoff_id : undefined,
+        handoff_id: handoff.handoff_id,
         version_id: chosen.id,
         version_type: chosen.type,
         username: account.username,
@@ -269,7 +269,7 @@ export default function App() {
         access_token: account.accessToken ?? '',
         client_token: account.clientToken ?? '',
         auth_type: account.authType,
-    desktop_owner: account.owner,
+        desktop_owner: account.owner,
         authlib_jar: '',
         authlib_meta: '',
         game_dir: chosen.game_dir ?? '',

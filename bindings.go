@@ -1203,7 +1203,7 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		})
 	}
 
-	if bedWars.GroupID != 0 {
+	if req.HandoffID != "" {
 		result := a.launcherService.LaunchBedWarsGameTraced(trace, config, version, account, logCallback, bedWars)
 		if result.Success {
 			a.markLaunchSuccess(req.VersionID, gameDir, result)
@@ -1283,7 +1283,7 @@ func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch,
 	a.handoffMu.Lock()
 	defer a.handoffMu.Unlock()
 	h := a.pendingHandoff
-	if h == nil || h.HandoffID != req.HandoffID || h.Version != interop.BedWarsVersion {
+	if h == nil || h.HandoffID != req.HandoffID {
 		return services.BedWarsLaunch{}, fmt.Errorf("the BedWars handoff is no longer available")
 	}
 	if a.handoffLaunching {
@@ -1293,11 +1293,11 @@ func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch,
 		return services.BedWarsLaunch{}, err
 	}
 	normalize := func(uuid string) string { return strings.ToLower(strings.ReplaceAll(uuid, "-", "")) }
-	if !services.IsHRPAuthAccount(req.AuthType) || normalize(h.Match.ProfileUUID) != normalize(req.UUID) {
+	if !services.IsHRPAuthAccount(req.AuthType) || h.Version == interop.BedWarsVersion && normalize(h.Match.ProfileUUID) != normalize(req.UUID) {
 		return services.BedWarsLaunch{}, fmt.Errorf("sign in to Samuel Client with the Armorial account for this match")
 	}
 	target := h.Match.JoinTarget
-	if target.GameVersion != req.VersionID || target.Host != req.JoinServer || target.Port != req.JoinPort {
+	if h.Version == interop.BedWarsVersion && target.GameVersion != req.VersionID || target.Host != req.JoinServer || target.Port != req.JoinPort {
 		return services.BedWarsLaunch{}, fmt.Errorf("the selected game version or destination does not match the BedWars assignment")
 	}
 	expires, _ := time.Parse(time.RFC3339, h.ExpiresAt)
@@ -1309,7 +1309,7 @@ func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch,
 		match.SessionActive = func() bool {
 			a.handoffMu.Lock()
 			defer a.handoffMu.Unlock()
-			return a.pinned == pin && pin.ctx.Err() == nil && a.pendingHandoff == h
+			return pin.expires.After(time.Now()) && a.pinned == pin && pin.ctx.Err() == nil && a.pendingHandoff == h
 		}
 	}
 	a.handoffLaunching = true

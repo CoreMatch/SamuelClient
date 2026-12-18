@@ -46,3 +46,26 @@ func TestPinnedDelivery(t *testing.T) {
 		t.Fatal("stale launch after disconnect")
 	}
 }
+
+func TestStandardPinnedDelivery(t *testing.T) {
+	app := newTestApp()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := handoffFixture()
+	p.Nonce = "nonce"
+	p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	p.ExpiresAt = time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	data, _ := json.Marshal(p)
+	if _, err := (arenaHost{app}).Handoff(ctx, "owner", data); err != nil {
+		t.Fatal(err)
+	}
+	req := LaunchGameRequest{AuthType: "hrpauth", DesktopOwner: "owner", HandoffID: p.HandoffID, JoinServer: p.Match.JoinTarget.Host, JoinPort: p.Match.JoinTarget.Port}
+	match, err := app.beginBedWarsLaunch(req)
+	if err != nil || match.GroupID != 0 || !match.SessionActive() {
+		t.Fatal(err)
+	}
+	cancel()
+	if match.SessionActive() {
+		t.Fatal("disconnected")
+	}
+}
