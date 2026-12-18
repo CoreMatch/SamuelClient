@@ -12,8 +12,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 6 && os.Args[1] == "--verify" {
+		if err := ipc.CheckArtifact(os.Args[2], os.Args[3], os.Args[4], os.Args[5]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 5 {
-		log.Fatal("usage: signpeer binary product version platform < private-key.pem")
+		log.Fatal("usage: signpeer [--verify] binary product version platform < private-key.pem")
 	}
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
 	block, _ := pem.Decode(data)

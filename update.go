@@ -181,6 +181,11 @@ func (a *App) installUpdate(candidate *updater.Update) {
 		a.failUpdate(err)
 		return
 	}
+	if err := updater.CheckDesktopImage(stagedPath, candidate.Version); err != nil {
+		_ = os.Remove(stagedPath)
+		a.failUpdate(err)
+		return
+	}
 	workingDirectory, err := os.Getwd()
 	if err != nil {
 		_ = os.Remove(stagedPath)

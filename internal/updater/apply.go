@@ -3,15 +3,27 @@ package updater
 import (
 	"errors"
 	"fmt"
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
 
 const applyUpdateArg = "--samuelclient-apply-update"
+
+func CheckDesktopImage(path, version string) error {
+	if runtime.GOARCH != "amd64" || runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		return nil
+	}
+	if version != "" {
+		version = "v" + strings.TrimPrefix(version, "v")
+	}
+	return ipc.CheckArtifact(path, ipc.Launcher, version, runtime.GOOS+"-"+runtime.GOARCH)
+}
 
 // StartApply launches a copy of the current executable as a small helper. The
 // helper waits for this process to exit before replacing the executable.
@@ -72,6 +84,9 @@ func RunApplyHelper(args []string) error {
 	}
 	if err := waitForProcessExit(pid); err != nil {
 		return fmt.Errorf("wait for application to exit: %w", err)
+	}
+	if err := CheckDesktopImage(stagedPath, ""); err != nil {
+		return err
 	}
 	if err := replaceExecutable(stagedPath, targetPath); err != nil {
 		return fmt.Errorf("replace application executable: %w", err)

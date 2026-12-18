@@ -77,6 +77,24 @@ func seal(f *os.File, product, version, platform string, key ed25519.PrivateKey,
 func Verify(f *os.File, product string) (Manifest, error) {
 	return verify(f, product, pinnedKey, runtime.GOOS+"-"+runtime.GOARCH)
 }
+
+// CheckArtifact verifies final release bytes before packaging or applying OTA.
+func CheckArtifact(path, product, version, platform string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	m, err := verify(f, product, pinnedKey, platform)
+	if err != nil {
+		return err
+	}
+	if version != "" && m.Version != version {
+		return ErrVersion
+	}
+	return nil
+}
+
 func verify(f *os.File, product, key, platform string) (Manifest, error) {
 	var empty Manifest
 	info, err := f.Stat()
