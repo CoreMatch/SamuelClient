@@ -10,8 +10,9 @@ import (
 )
 
 type BedWarsLaunch struct {
-	GroupID int64
-	Expires time.Time
+	SessionActive func() bool
+	GroupID       int64
+	Expires       time.Time
 }
 
 type bedWarsProcess struct {

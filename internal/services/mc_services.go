@@ -2156,6 +2156,9 @@ func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherCo
 		}
 	}
 
+	if match.SessionActive != nil && !match.SessionActive() {
+		return failOpen(LaunchStagePreparing, errors.New("MatchCore Arena session disconnected"))
+	}
 	if err := cmd.Start(); err != nil {
 		return failOpen(LaunchStageStartFailed, fmt.Errorf("start game: %w", err))
 	}

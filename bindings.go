@@ -388,6 +388,7 @@ func (a *App) GetPendingHandoff() *models.ApiResponse {
 func (a *App) DismissHandoff() *models.ApiResponse {
 	a.handoffMu.Lock()
 	a.pendingHandoff = nil
+	a.pinned = nil
 	a.handoffMu.Unlock()
 
 	a.emit("interop:handoff", map[string]interface{}{"status": "dismissed"})
@@ -1074,6 +1075,9 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	var bedWars services.BedWarsLaunch
 	if req.HandoffID != "" {
 		var launchErr error
+		if !desktop {
+			req.DesktopOwner = ""
+		}
 		bedWars, launchErr = a.beginBedWarsLaunch(req)
 		if launchErr != nil {
 			return preparingFail(launchErr.Error())
@@ -1210,6 +1214,7 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 			a.consumedHandoffs[req.HandoffID] = bedWars.Expires
 			if a.pendingHandoff != nil && a.pendingHandoff.HandoffID == req.HandoffID {
 				a.pendingHandoff = nil
+				a.pinned = nil
 			}
 			a.handoffMu.Unlock()
 		}
@@ -1296,8 +1301,19 @@ func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch,
 		return services.BedWarsLaunch{}, fmt.Errorf("the selected game version or destination does not match the BedWars assignment")
 	}
 	expires, _ := time.Parse(time.RFC3339, h.ExpiresAt)
+	match := services.BedWarsLaunch{GroupID: h.Match.GroupID, Expires: expires}
+	if pin := a.pinned; pin != nil {
+		if req.DesktopOwner != pin.owner || pin.ctx.Err() != nil {
+			return services.BedWarsLaunch{}, fmt.Errorf("请重新连接 MatchCore Arena")
+		}
+		match.SessionActive = func() bool {
+			a.handoffMu.Lock()
+			defer a.handoffMu.Unlock()
+			return a.pinned == pin && pin.ctx.Err() == nil && a.pendingHandoff == h
+		}
+	}
 	a.handoffLaunching = true
-	return services.BedWarsLaunch{GroupID: h.Match.GroupID, Expires: expires}, nil
+	return match, nil
 }
 
 // ==================== Launcher config (write) ====================

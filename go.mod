@@ -1,8 +1,6 @@
 module HRPMLW
 
-go 1.26.0
-
-toolchain go1.26.10
+go 1.26.10
 
 require (
 	github.com/wailsapp/wails/v2 v2.17.1
@@ -10,8 +8,11 @@ require (
 	modernc.org/sqlite v1.51.0
 )
 
+require github.com/Microsoft/go-winio v0.6.2 // indirect
+
 require (
 	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3 // indirect
+	github.com/CoreMatch/SamuelClient/desktopipc v0.0.0
 	github.com/bep/debounce v1.2.1 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
@@ -47,3 +48,5 @@ require (
 )
 
 // replace github.com/wailsapp/wails/v2 v2.12.0 => /home/lnb/go/pkg/mod
+
+replace github.com/CoreMatch/SamuelClient/desktopipc => ./desktopipc

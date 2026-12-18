@@ -22,6 +22,11 @@ func (a *App) DesktopLogin() (string, error) {
 }
 
 func (a *App) DesktopLogout() error {
+	a.signingOut.Store(true)
+	defer a.signingOut.Store(false)
+	if a.arena != nil {
+		a.arena.Invalidate()
+	}
 	a.warfare.Cancel()
 	return a.desktop.Logout(a.ctx)
 }

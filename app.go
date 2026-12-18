@@ -11,8 +11,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,9 +30,13 @@ import (
 // in a 0600 discovery file. It never serves the frontend and never carries
 // credentials.
 type App struct {
-	desktop *session.Client
-	warfare rw.Workspace
-	ctx     context.Context
+	desktop    *session.Client
+	arena      *ipc.Server
+	signingOut atomic.Bool
+	pinned     *delivery
+	deliveries map[string]*delivery
+	warfare    rw.Workspace
+	ctx        context.Context
 
 	authService      *services.AuthService
 	microsoftService *services.MicrosoftService
@@ -115,6 +121,12 @@ func (a *App) startup(ctx context.Context) {
 
 	go func() { _ = a.desktop.RetryRevocations(ctx) }()
 	a.startInterop()
+	server, err := ipc.Start(arenaHost{a})
+	if err != nil {
+		fmt.Printf("[arena] local session unavailable: %v\n", err)
+	} else {
+		a.arena = server
+	}
 
 	// A deep link received before startup completed (argv of this process)
 	// is acted on now that the listener exists.
@@ -162,6 +174,9 @@ func (a *App) startInterop() {
 
 // shutdown is called when the app is closing
 func (a *App) shutdown(ctx context.Context) {
+	if a.arena != nil {
+		a.arena.Shutdown()
+	}
 	if a.interopServer != nil {
 		a.interopServer.Stop()
 	}
@@ -262,8 +277,45 @@ func (a *App) followDeepLink(link *interop.DeepLink) {
 // pending slot and notifies the frontend. The payload carries no credentials
 // by protocol design, so it is forwarded to the UI as-is.
 func (a *App) acceptHandoff(payload *interop.HandoffPayload) error {
+	return a.acceptPinned(payload, nil)
+}
+func (a *App) acceptPinned(payload *interop.HandoffPayload, pin *delivery) error {
 	a.handoffMu.Lock()
 	now := time.Now()
+	if pin == nil && a.pinned != nil && a.pendingHandoff != nil && a.pinned.expires.After(now) {
+		a.handoffMu.Unlock()
+		return interop.ErrSlotBusy
+	}
+	if pin != nil {
+		if pin.ctx.Err() != nil {
+			a.handoffMu.Unlock()
+			return ipc.ErrAssignment
+		}
+		if a.deliveries == nil {
+			a.deliveries = make(map[string]*delivery)
+		}
+		for id, d := range a.deliveries {
+			if !d.expires.After(now) {
+				delete(a.deliveries, id)
+				continue
+			}
+			if id == payload.HandoffID {
+				a.handoffMu.Unlock()
+				if pin.digest == d.digest && pin.ctx == d.ctx {
+					return nil
+				}
+				return ipc.ErrAssignment
+			}
+			if d.nonce == pin.nonce {
+				a.handoffMu.Unlock()
+				return ipc.ErrAssignment
+			}
+		}
+		if len(a.deliveries) >= interop.NonceCacheCap {
+			a.handoffMu.Unlock()
+			return ipc.ErrAssignment
+		}
+	}
 	for id, expires := range a.consumedHandoffs {
 		if !expires.After(now) {
 			delete(a.consumedHandoffs, id)
@@ -291,6 +343,12 @@ func (a *App) acceptHandoff(payload *interop.HandoffPayload) error {
 		}
 	}
 	a.pendingHandoff = payload
+	a.pinned = pin
+	if pin != nil {
+		a.deliveries[payload.HandoffID] = pin
+		context.AfterFunc(pin.ctx, func() { a.dropDelivery(pin) })
+		time.AfterFunc(time.Until(pin.expires), func() { a.dropDelivery(pin) })
+	}
 	a.handoffMu.Unlock()
 
 	a.emit("interop:handoff", map[string]interface{}{
