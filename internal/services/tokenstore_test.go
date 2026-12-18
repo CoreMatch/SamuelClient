@@ -79,3 +79,20 @@ func TestFileTokenStoreCorruptFile(t *testing.T) {
 		t.Fatalf("Get on corrupt file = %v, want a parse error", err)
 	}
 }
+
+func TestLegacyPurge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	f := NewFileTokenStore(path)
+	if err := os.WriteFile(path, []byte(`{"a":{"accessToken":"old"},"b":{"clientToken":"old"},"ms":{"msaRefreshToken":"keep"},"other":{"custom":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.RemoveLegacy([]string{"a", "ms", "b"}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != `{"ms":{"msaRefreshToken":"keep"},"other":{"custom":true}}` {
+			t.Fatal("migration failed", err)
+		}
+	}
+}

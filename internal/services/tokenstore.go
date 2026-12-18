@@ -19,6 +19,7 @@ type TokenPair struct {
 }
 
 type TokenStore interface {
+	RemoveLegacy([]string) error
 	Set(accountID string, pair TokenPair) error
 	Get(accountID string) (TokenPair, error)
 	Delete(accountID string) error
@@ -52,7 +53,7 @@ func (f *FileTokenStore) load() (map[string]TokenPair, error) {
 	return entries, nil
 }
 
-func (f *FileTokenStore) store(entries map[string]TokenPair) error {
+func (f *FileTokenStore) store(entries any) error {
 	payload, err := json.Marshal(entries)
 	if err != nil {
 		return fmt.Errorf("marshal token file: %w", err)
@@ -129,4 +130,39 @@ func (f *FileTokenStore) Delete(accountID string) error {
 	}
 	delete(entries, accountID)
 	return f.store(entries)
+}
+
+// RemoveLegacy removes only IDs classified as old Armorial logins. Preserve
+// opaque records from other clients and any Microsoft refresh credentials.
+func (f *FileTokenStore) RemoveLegacy(ids []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, err := os.ReadFile(f.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var entries map[string]json.RawMessage
+	if err = json.Unmarshal(data, &entries); err != nil {
+		return err
+	}
+	changed := false
+	for _, id := range ids {
+		raw, ok := entries[id]
+		if !ok || id == "" {
+			continue
+		}
+		var pair TokenPair
+		if json.Unmarshal(raw, &pair) != nil || pair.MSARefreshToken != "" {
+			continue
+		}
+		delete(entries, id)
+		changed = true
+	}
+	if changed {
+		return f.store(entries)
+	}
+	return nil
 }

@@ -13,7 +13,6 @@ import {
   StoredAccount,
   saveAccount,
   restoreLastUsedAccount,
-  consumeOfflineRemovedNotice,
   clearStoredAccounts,
 } from './accountStorage';
 import { isPlayableVersion, type DiskVersion, type InstalledVersion, type HandoffPayload } from './types';
@@ -113,9 +112,6 @@ export default function App() {
   const [joiningMatch, setJoiningMatch] = useState(false);
   const [joinError, setJoinError] = useState('');
 
-  // One-shot notices (ADR-0008): offline accounts removed by the storage
-  // migration, token file availability, and token-storage warnings.
-  const [offlineRemoved, setOfflineRemoved] = useState<string[] | null>(null);
   const [storageError, setStorageError] = useState('');
   const [tokenStorageWarning, setTokenStorageWarning] = useState('');
   const update = useUpdateStatus();
@@ -134,7 +130,6 @@ export default function App() {
       }
     }).finally(() => setAccountsReady(true));
 
-    setOfflineRemoved(consumeOfflineRemovedNotice());
   }, []);
 
   // Launch diagnostics (spec 0012 §8): the session diary is re-read on mount so
@@ -603,13 +598,6 @@ export default function App() {
             <header className="mb-10">
               <h1 className="text-display font-semibold tracking-tight text-ink">{t(getCurrentTitle())}</h1>
             </header>
-            {offlineRemoved && offlineRemoved.length > 0 && (
-              <div className="mb-4">
-                <Callout tone="warning" onDismiss={() => setOfflineRemoved(null)}>
-                  {t('app.offlineRemoved', { usernames: offlineRemoved.join(', ') })}
-                </Callout>
-              </div>
-            )}
             {storageError && (
               <div className="mb-4">
                 <Callout tone="danger">{t('app.storageUnavailable', { error: storageError })}</Callout>

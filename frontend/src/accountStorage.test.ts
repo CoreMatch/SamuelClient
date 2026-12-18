@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  RemoveLegacyMinecraftSessions, DesktopAccount,
   HRPAuthValidate,
   HRPAuthRefresh,
   StoreAccountTokens,
@@ -13,7 +14,7 @@ import {
   restoreLastUsedAccount,
   migrateAccountsIfNeeded,
   saveAccount,
-  consumeOfflineRemovedNotice,
+
   deleteAccountTokens,
   clearStoredAccounts,
 } from './accountStorage';
@@ -21,6 +22,7 @@ import {
 // The Wails bindings are replaced with test doubles; account storage must
 // never reach a real backend or a real token file.
 vi.mock('../wailsjs/go/main/App', () => ({
+  RemoveLegacyMinecraftSessions: vi.fn(), DesktopAccount: vi.fn(),
   HRPAuthValidate: vi.fn(),
   HRPAuthRefresh: vi.fn(),
   StoreAccountTokens: vi.fn(),
@@ -78,101 +80,43 @@ beforeEach(() => {
   mockDelete.mockResolvedValue({ success: true, data: null, error: '' });
 });
 
-describe('migrateAccountsIfNeeded (schema 2 -> 3)', () => {
-  it('moves hrpauth tokens to the token file, removes offline accounts, strips tokens from localStorage', async () => {
+describe('desktop migration', () => {
+  it('discards HA credentials and old backups without importing them', async () => {
     localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
-
-    const outcome = await migrateAccountsIfNeeded();
-
-    expect(outcome.done).toBe(true);
-    expect(outcome.removedOffline).toEqual(['bob']);
-    expect(outcome.storageError).toBe('');
-
-    // Only the usable hrpauth account's tokens move to the token file — the
-    // legacy record's tokens are dropped, never stored.
-    expect(mockStore).toHaveBeenCalledTimes(1);
-    expect(mockStore).toHaveBeenCalledWith('1', 'at-alice', 'ct-alice');
-
-    const stored = readStored();
-    expect(stored).toHaveLength(2);
-    expect(stored[0]).toMatchObject({ id: '1', username: 'alice', authType: 'hrpauth' });
-    expect(stored[1]).toMatchObject({ id: '3', username: 'carol', legacy: true });
-    for (const record of stored) {
-      expect(record.accessToken).toBeUndefined();
-      expect(record.clientToken).toBeUndefined();
-    }
-
-    // The offline removal notice is queued exactly once...
-    expect(consumeOfflineRemovedNotice()).toEqual(['bob']);
-    // ...and consumed.
-    expect(consumeOfflineRemovedNotice()).toBeNull();
-
-    expect(localStorage.getItem('accounts_schema')).toBe('3');
-    const backupKeys = Object.keys(localStorage).filter(k => k.startsWith(`${ACCOUNTS_STORAGE_KEY}.backup-`));
-    expect(backupKeys.length).toBe(1);
-  });
-
-  it('is idempotent: a second run stores nothing new and adds no backup', async () => {
-    localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
-
+    localStorage.setItem(ACCOUNTS_STORAGE_KEY + '.backup-1', schema2Raw);
     await migrateAccountsIfNeeded();
-    const outcome = await migrateAccountsIfNeeded();
-
-    expect(outcome.done).toBe(true);
-    expect(outcome.removedOffline).toEqual([]);
-    expect(mockStore).toHaveBeenCalledTimes(1); // still only the first run
-    const backupKeys = Object.keys(localStorage).filter(k => k.startsWith(`${ACCOUNTS_STORAGE_KEY}.backup-`));
-    expect(backupKeys.length).toBe(1);
-  });
-
-  it('leaves legacy storage untouched when the token file rejects a token (loss-free rollback)', async () => {
-    localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
-    localStorage.setItem('accounts_schema', '2');
-    mockStore.mockResolvedValue({ success: false, data: null, error: 'token file locked' });
-
-    const outcome = await migrateAccountsIfNeeded();
-
-    expect(outcome.done).toBe(false);
-    expect(outcome.storageError).toBe('token file locked');
-    // Old records intact: tokens still inline, offline still present, schema
-    // unchanged — the migration will retry on next start.
-    expect(JSON.parse(localStorage.getItem(ACCOUNTS_STORAGE_KEY) ?? '[]')).toHaveLength(3);
-    expect(readStored()[0].accessToken).toBe('at-alice');
-    expect(localStorage.getItem('accounts_schema')).toBe('2');
-    expect(localStorage.getItem('offline_accounts_removed_v3')).toBeNull();
-  });
-
-  it('recovers on retry after the token file becomes available', async () => {
-    localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
-    localStorage.setItem('accounts_schema', '2');
-    mockStore.mockResolvedValueOnce({ success: false, data: null, error: 'token file locked' });
-
-    const failed = await migrateAccountsIfNeeded();
-    expect(failed.done).toBe(false);
-
-    mockStore.mockResolvedValue({ success: true, data: null, error: '' });
-    const retried = await migrateAccountsIfNeeded();
-    expect(retried.done).toBe(true);
-    expect(retried.removedOffline).toEqual(['bob']);
-    expect(readStored()[0].accessToken).toBeUndefined();
-    expect(localStorage.getItem('accounts_schema')).toBe('3');
-  });
-
-  it('treats empty storage as a fresh schema-3 install', async () => {
-    const outcome = await migrateAccountsIfNeeded();
-    expect(outcome).toEqual({ done: true, removedOffline: [], storageError: '' });
-    expect(localStorage.getItem('accounts_schema')).toBe('3');
+    expect(RemoveLegacyMinecraftSessions).toHaveBeenCalledWith(['1']);
     expect(mockStore).not.toHaveBeenCalled();
+    expect(JSON.stringify(localStorage)).not.toContain('at-alice');
+    await migrateAccountsIfNeeded();
+    expect(RemoveLegacyMinecraftSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries cleanup using only IDs after failure', async () => {
+    localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
+    vi.mocked(RemoveLegacyMinecraftSessions).mockRejectedValueOnce(new Error('unavailable'));
+    expect((await restoreLastUsedAccount()).storageError).toBe('unavailable');
+    expect(JSON.stringify(localStorage)).not.toContain('at-alice');
+    expect((await migrateAccountsIfNeeded()).done).toBe(true);
+    expect(RemoveLegacyMinecraftSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks the desktop owner on restart without accessing game credentials', async () => {
+    await saveAccount({ username: 'Steve', uuid: 'p', authType: 'desktop', owner: 'alice' });
+    vi.mocked(DesktopAccount).mockResolvedValueOnce('bob').mockResolvedValueOnce('alice');
+    expect((await restoreLastUsedAccount()).account).toBeNull();
+    expect((await restoreLastUsedAccount()).account?.uuid).toBe('p');
+    expect(mockLoad).not.toHaveBeenCalled();
   });
 });
 
-describe('restoreLastUsedAccount (schema 3)', () => {
+describe('restoreLastUsedAccount (schema 4)', () => {
   const metadata: StoredAccount[] = [
-    { id: '1', username: 'alice', uuid: 'p1', authType: 'hrpauth', lastUsed: true },
+    { id: '1', username: 'alice', uuid: 'p1', authType: 'microsoft', lastUsed: true },
   ];
 
   beforeEach(() => {
-    localStorage.setItem('accounts_schema', '3');
+    localStorage.setItem('accounts_schema', '4');
     localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(metadata));
   });
 
@@ -240,7 +184,7 @@ describe('restoreLastUsedAccount (schema 3)', () => {
   it('skips a legacy last-used account instead of restoring it', async () => {
     localStorage.setItem(
       ACCOUNTS_STORAGE_KEY,
-      JSON.stringify([{ id: '9', username: 'old', uuid: 'p9', authType: 'hrpauth', legacy: true, lastUsed: true }]),
+      JSON.stringify([{ id: '9', username: 'old', uuid: 'p9', authType: 'microsoft', legacy: true, lastUsed: true }]),
     );
 
     const result = await restoreLastUsedAccount();
@@ -250,25 +194,11 @@ describe('restoreLastUsedAccount (schema 3)', () => {
     expect(mockLoad).not.toHaveBeenCalled();
   });
 
-  it('reports the token file error and asks for re-login when the migration cannot complete', async () => {
-    // Roll back to a schema-2 record so the migration runs during restore.
-    localStorage.setItem('accounts_schema', '2');
-    localStorage.setItem(ACCOUNTS_STORAGE_KEY, schema2Raw);
-    mockStore.mockResolvedValue({ success: false, data: null, error: 'file unavailable' });
-
-    const result = await restoreLastUsedAccount();
-
-    expect(result.account).toBeNull();
-    expect(result.needsReLogin).toBe(true);
-    expect(result.storageError).toBe('file unavailable');
-    // Nothing was lost.
-    expect(readStored()).toHaveLength(3);
-  });
 });
 
-describe('saveAccount (schema 3)', () => {
+describe('saveAccount (schema 4)', () => {
   beforeEach(() => {
-    localStorage.setItem('accounts_schema', '3');
+    localStorage.setItem('accounts_schema', '4');
   });
 
   it('stores tokens in the token file and keeps localStorage metadata-only', async () => {
@@ -277,7 +207,7 @@ describe('saveAccount (schema 3)', () => {
       uuid: 'p4',
       accessToken: 'at-dave',
       clientToken: 'ct-dave',
-      authType: 'hrpauth',
+      authType: 'microsoft',
       lastUsed: true,
     });
 
@@ -285,7 +215,7 @@ describe('saveAccount (schema 3)', () => {
     expect(mockStore).toHaveBeenCalledWith(account.id, 'at-dave', 'ct-dave');
     const stored = readStored();
     expect(stored).toHaveLength(1);
-    expect(stored[0]).toMatchObject({ username: 'dave', authType: 'hrpauth' });
+    expect(stored[0]).toMatchObject({ username: 'dave', authType: 'microsoft' });
     expect(stored[0].accessToken).toBeUndefined();
     expect(stored[0].clientToken).toBeUndefined();
   });
@@ -296,14 +226,14 @@ describe('saveAccount (schema 3)', () => {
       uuid: 'p4',
       accessToken: 'at-1',
       clientToken: 'ct-1',
-      authType: 'hrpauth',
+      authType: 'microsoft',
     });
     await saveAccount({
       username: 'dave',
       uuid: 'p4',
       accessToken: 'at-2',
       clientToken: 'ct-2',
-      authType: 'hrpauth',
+      authType: 'microsoft',
     });
 
     const stored = readStored();
@@ -315,7 +245,7 @@ describe('saveAccount (schema 3)', () => {
   it('replaces the previous login and removes its stored session', async () => {
     localStorage.setItem(
       ACCOUNTS_STORAGE_KEY,
-      JSON.stringify([{ id: 'previous', username: 'alice', uuid: 'p1', authType: 'hrpauth', lastUsed: true }]),
+      JSON.stringify([{ id: 'previous', username: 'alice', uuid: 'p1', authType: 'microsoft', lastUsed: true }]),
     );
 
     const { account } = await saveAccount({
@@ -323,7 +253,7 @@ describe('saveAccount (schema 3)', () => {
       uuid: 'p2',
       accessToken: 'at-bob',
       clientToken: 'ct-bob',
-      authType: 'hrpauth',
+      authType: 'microsoft',
     });
 
     expect(mockDelete).toHaveBeenCalledWith('previous');
@@ -344,7 +274,7 @@ describe('saveAccount (schema 3)', () => {
       uuid: 'p5',
       accessToken: 'at-erin',
       clientToken: 'ct-erin',
-      authType: 'hrpauth',
+      authType: 'microsoft',
     });
 
     expect(tokenStorageError).toBe('token file locked');
@@ -389,7 +319,7 @@ describe('deleteAccountTokens', () => {
     localStorage.setItem(
       ACCOUNTS_STORAGE_KEY,
       JSON.stringify([
-        { id: 'acc-1', username: 'one', uuid: 'p1', authType: 'hrpauth' },
+        { id: 'acc-1', username: 'one', uuid: 'p1', authType: 'microsoft' },
         { id: 'acc-2', username: 'two', uuid: 'p2', authType: 'microsoft' },
       ]),
     );

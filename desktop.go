@@ -93,3 +93,7 @@ func (a *App) SelectMinecraftProfile(owner, id string) (minecraft.Profile, error
 	return minecraft.Profile{}, errors.New("请重新选择 Minecraft 角色")
 }
 func (a *App) OfflineMinecraftID(name string) (string, error) { return minecraft.OfflineID(name) }
+
+func (a *App) RemoveLegacyMinecraftSessions(ids []string) error {
+	return a.tokenStore.RemoveLegacy(ids)
+}

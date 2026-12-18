@@ -471,8 +471,6 @@ const en = {
   // App shell notices (ADR-0008)
   'app.disclaimer':
     'NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.',
-  'app.offlineRemoved':
-    'Offline accounts are no longer supported and were removed during this update ({usernames}). Please sign in with your Armorial account.',
   'app.storageUnavailable':
     'Could not access the local session file. ({error})',
   'app.tokenStorageWarning':
@@ -983,7 +981,6 @@ const zh: Record<I18nKey, string> = {
 
   // App shell notices (ADR-0008)
   'app.disclaimer': '本产品并非 Minecraft 官方产品，未获得 Mojang 或 Microsoft 的认可，也与二者无关。',
-  'app.offlineRemoved': '已不再支持离线账号，本次更新已将其移除（{usernames}）。请使用你的 Armorial 账号登录。',
   'app.storageUnavailable': '无法访问本地会话文件。（{error}）',
   'app.tokenStorageWarning': '已登录，但会话令牌无法写入本地会话文件（{error}）。本次会话可用，但下次可能需要重新登录。',
 

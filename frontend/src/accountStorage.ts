@@ -1,14 +1,7 @@
-// Account persistence shared between views. Lives outside the component
-// files so they only export React components (react-refresh requirement).
-//
-// Storage split (ADR-0008): localStorage keeps non-sensitive account
-// metadata only (schema 3); session tokens live in the token file behind the
-// Go bindings (StoreAccountTokens / LoadAccountTokens / DeleteAccountTokens).
-// Migration from schema 2 (tokens inline in localStorage, offline accounts
-// present) is idempotent and loss-free: any token file failure aborts the
-// migration and leaves the old records untouched.
-
+// Armorial credentials belong exclusively to the Go desktop broker.
+// WebView records contain display hints. Only Microsoft uses the old token file.
 import {
+  DesktopAccount, RemoveLegacyMinecraftSessions,
   HRPAuthValidate,
   HRPAuthRefresh,
   StoreAccountTokens,
@@ -49,14 +42,14 @@ export interface StoredAccount {
 
 export const ACCOUNTS_STORAGE_KEY = 'minecraft_accounts';
 const ACCOUNTS_SCHEMA_KEY = 'accounts_schema';
-const ACCOUNTS_SCHEMA_VERSION = '3';
+const ACCOUNTS_SCHEMA_VERSION = '4';
 // One-shot notice listing the offline accounts removed by the schema-3
 // migration, consumed by the app shell so the user is never left wondering
 // where they went.
 const OFFLINE_REMOVED_KEY = 'offline_accounts_removed_v3';
 
 export interface MigrationOutcome {
-  // True once schema 3 is in place (whether by this call or an earlier one).
+  // True once schema 4 is in place (whether by this call or an earlier one).
   done: boolean;
   // Usernames of offline accounts removed by this migration run (empty when
   // none were present or the run was a no-op).
@@ -116,16 +109,6 @@ function readRawAccounts(): LegacyStoredAccount[] {
   }
 }
 
-// migrateAccountsIfNeeded converges stored accounts on schema 3:
-//   - a backup copy of the raw storage is written first (once),
-//   - authlib-injector accounts whose server is empty or is HRPAuth are
-//     re-typed to 'hrpauth'; any other server stays marked legacy,
-//   - offline accounts are removed (their usernames land in a one-shot
-//     notice),
-//   - remaining tokens move into the token file and are stripped from
-//     localStorage.
-// Any token file failure aborts the whole migration without touching the
-// existing storage, so a retry finds the same state and no account is lost.
 export function migrateAccountsIfNeeded(): Promise<MigrationOutcome> {
   if (migrationInFlight) return migrationInFlight;
   migrationInFlight = runMigration().finally(() => {
@@ -135,89 +118,39 @@ export function migrateAccountsIfNeeded(): Promise<MigrationOutcome> {
 }
 
 async function runMigration(): Promise<MigrationOutcome> {
-  const noop: MigrationOutcome = { done: true, removedOffline: [], storageError: '' };
-  if (localStorage.getItem(ACCOUNTS_SCHEMA_KEY) === ACCOUNTS_SCHEMA_VERSION) {
-    return noop;
-  }
-
-  const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
-  if (!raw) {
-    localStorage.setItem(ACCOUNTS_SCHEMA_KEY, ACCOUNTS_SCHEMA_VERSION);
-    return noop;
-  }
-
-  const legacyAccounts = readRawAccounts();
-
-  // Step 1 — converge auth types (the schema-2 rules, folded in so a fresh
-  // schema-1 store migrates in one pass).
-  const converged: LegacyStoredAccount[] = legacyAccounts.map(acc => {
-    if (acc.authType === 'authlib-injector') {
-      const host = acc.authServer ? safeHost(acc.authServer) : '';
-      if (!acc.authServer || host === HRPAUTH_HOST) {
-        return { ...acc, authType: 'hrpauth' };
-      }
-      return { ...acc, authType: 'hrpauth', legacy: true };
-    }
-    return acc;
-  });
-
-  // Step 2 — offline accounts are no longer a supported login path
-  // (ADR-0008); collect their names for the one-shot notice.
-  const removedOffline = converged
-    .filter(acc => acc.authType === 'offline' && !acc.legacy)
-    .map(acc => acc.username ?? '');
-  const kept = converged.filter(acc => !(acc.authType === 'offline' && !acc.legacy));
-
-  // Step 3 — move surviving tokens into the token file before touching
-  // localStorage. Legacy (unusable) records drop their tokens without
-  // storing them. Any failure aborts with the old storage intact.
-  for (const acc of kept) {
-    if (acc.legacy || !acc.accessToken) continue;
-    try {
-      const result = await StoreAccountTokens(acc.id ?? '', acc.accessToken, acc.clientToken ?? '');
-      if (!result.success) {
-        return { done: false, removedOffline: [], storageError: result.error || 'token file store failed' };
-      }
-    } catch (err) {
-      return {
-        done: false,
-        removedOffline: [],
-        storageError: err instanceof Error ? err.message : 'token file store failed',
-      };
-    }
-  }
-
-  // Step 4 — everything is persisted in the token file; rewrite the metadata.
-  localStorage.setItem(`${ACCOUNTS_STORAGE_KEY}.backup-${Date.now()}`, raw);
-  const metadata: StoredAccount[] = kept.map(acc =>
-    stripTokens({
-      id: acc.id ?? Date.now().toString(),
-      username: acc.username ?? '',
-      uuid: acc.uuid ?? '',
-      authType: 'hrpauth',
-      lastUsed: acc.lastUsed,
-      legacy: acc.legacy,
-    }),
-  );
-  localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(metadata));
-  localStorage.setItem(ACCOUNTS_SCHEMA_KEY, ACCOUNTS_SCHEMA_VERSION);
-  if (removedOffline.length > 0) {
-    localStorage.setItem(OFFLINE_REMOVED_KEY, JSON.stringify(removedOffline));
-  }
-  return { done: true, removedOffline, storageError: '' };
-}
-
-// consumeOfflineRemovedNotice returns the usernames of offline accounts the
-// migration removed, exactly once; later calls return null.
-export function consumeOfflineRemovedNotice(): string[] | null {
-  const raw = localStorage.getItem(OFFLINE_REMOVED_KEY);
-  if (!raw) return null;
-  localStorage.removeItem(OFFLINE_REMOVED_KEY);
+  const done = { done: true, removedOffline: [], storageError: '' };
+  const pending = 'legacy_armorial_ids';
   try {
-    const names = JSON.parse(raw);
-    return Array.isArray(names) ? names.filter(n => typeof n === 'string' && n !== '') : null;
-  } catch {
-    return null;
+    if (localStorage.getItem(ACCOUNTS_SCHEMA_KEY) !== ACCOUNTS_SCHEMA_VERSION) {
+      const accounts = readRawAccounts();
+      const backups = Object.keys(localStorage).filter(key => key.startsWith(ACCOUNTS_STORAGE_KEY + '.backup-'));
+      const candidates = [...accounts];
+      for (const key of backups) {
+        try {
+          const backup = JSON.parse(localStorage.getItem(key) ?? '[]');
+          if (Array.isArray(backup)) candidates.push(...backup);
+        } catch { /* Drop unreadable historical backups too. */ }
+      }
+      const ids = new Set<string>(JSON.parse(localStorage.getItem(pending) ?? '[]'));
+      const microsoft = new Set(candidates.filter(a => a?.authType === 'microsoft').map(a => a.id));
+      for (const a of candidates) {
+        if (!a?.id || a.legacy || microsoft.has(a.id)) continue;
+        if (a.authType === 'hrpauth' || (a.authType === 'authlib-injector' &&
+          (!a.authServer || [HRPAUTH_HOST, 'ha.mcnb.dev'].includes(safeHost(a.authServer))))) ids.add(a.id);
+      }
+      localStorage.setItem(pending, JSON.stringify([...ids]));
+      persistAccountsMetadata(accounts.filter(a => a?.authType === 'microsoft' && a.id).map(a =>
+        ({ id: a.id!, authType: 'microsoft', username: a.username ?? '', uuid: a.uuid ?? '', lastUsed: a.lastUsed })));
+      for (const key of backups) localStorage.removeItem(key);
+      localStorage.removeItem(OFFLINE_REMOVED_KEY);
+      localStorage.setItem(ACCOUNTS_SCHEMA_KEY, ACCOUNTS_SCHEMA_VERSION);
+    }
+    const ids: string[] = JSON.parse(localStorage.getItem(pending) ?? '[]');
+    if (ids.length) await RemoveLegacyMinecraftSessions(ids);
+    localStorage.removeItem(pending);
+    return done;
+  } catch (err) {
+    return { ...done, done: false, storageError: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -259,7 +192,7 @@ export async function saveAccount(
   };
 
   let tokenStorageError = '';
-  if (newAccount.accessToken) {
+  if (newAccount.authType === 'microsoft' && newAccount.accessToken) {
     try {
       const result = account.msaRefreshToken
         ? await StoreMicrosoftAccountTokens(
@@ -278,10 +211,10 @@ export async function saveAccount(
   }
 
   // The launcher now has one signed-in identity. Replace any previous
-  // metadata and remove its OS credential-store entry after storing the new
+  // metadata and remove its Microsoft token file entry after storing the new
   // session, so switching users never leaves an inactive login behind.
   for (const previous of accounts) {
-    if (previous.id !== newAccount.id) {
+    if (previous.authType === 'microsoft' && previous.id !== newAccount.id) {
       await deleteAccountTokens(previous.id);
     }
   }
@@ -348,27 +281,14 @@ export async function loadAccountTokens(
 
 export interface RestoredAccount {
   account: StoredAccount | null;
-  // True when a stored HRPAuth account failed token loading, validation and
-  // refresh; the caller should prompt the user to log in again.
   needsReLogin: boolean;
-  // Non-empty when the migration could not move tokens into the token file;
-  // the caller should surface a warning (tokens are still in legacy storage
-  // and no account was lost).
   storageError: string;
 }
 
-// Restore the last-used account, silently validating HRPAuth tokens and
-// refreshing them when stale (PENDING-DECISIONS #11). Tokens are read from
-// and written back to the token file; localStorage never sees them. Legacy
-// accounts are skipped (they stay listed for the user to see). Never throws:
-// any binding or storage error degrades to "no account" instead of breaking
-// startup.
+// Check the local desktop identity without rotating an idle session.
 export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
   const migration = await migrateAccountsIfNeeded();
   if (!migration.done) {
-    // Tokens could not move to the token file; the legacy records are intact.
-    // Degrade to "no account" with a visible reason instead of reading
-    // plaintext tokens from localStorage.
     return { account: null, needsReLogin: true, storageError: migration.storageError };
   }
 
@@ -379,9 +299,19 @@ export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
     return { account: null, needsReLogin: false, storageError: '' };
   }
 
+  if (lastUsed.authType === 'desktop') {
+    try {
+      if (!lastUsed.owner || await DesktopAccount() !== lastUsed.owner) {
+        return { account: null, needsReLogin: true, storageError: '' };
+      }
+    } catch (err) {
+      return { account: null, needsReLogin: true, storageError: String(err) };
+    }
+  }
   if (lastUsed.authType === 'desktop' || lastUsed.authType === 'offline') {
     return { account: lastUsed, needsReLogin: false, storageError: '' };
   }
+  if (lastUsed.authType !== 'microsoft') return { account: null, needsReLogin: true, storageError: '' };
   const tokens = await loadAccountTokens(lastUsed.id);
   if (!tokens) {
     return { account: null, needsReLogin: true, storageError: '' };
