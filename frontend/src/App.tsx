@@ -229,12 +229,6 @@ export default function App() {
       setJoinError(t('handoff.accountMismatch'));
       return;
     }
-    // Tokens are hydrated from the token file; a session without them cannot
-    // join — send the user to sign in instead of launching a doomed game.
-    if (account.authType !== 'desktop' && (!account.accessToken || !account.clientToken)) {
-      setShowLogin(true);
-      return;
-    }
     launchPending.current = true;
     setJoiningMatch(true);
     setJoinError('');
@@ -266,8 +260,7 @@ export default function App() {
         version_type: chosen.type,
         username: account.username,
         uuid: account.uuid,
-        access_token: account.accessToken ?? '',
-        client_token: account.clientToken ?? '',
+        account_id: account.id,
         auth_type: account.authType,
         desktop_owner: account.owner,
         authlib_jar: '',

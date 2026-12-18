@@ -54,7 +54,7 @@ not depend on that gate and land now:
   run.
 - Go surface: `internal/services/tokenstore.go:L53 @ 4aa4b7b` behind the
   `internal/services/tokenstore.go::TokenStore` interface; bindings
-  `bindings.go::StoreAccountTokens`, `bindings.go::LoadAccountTokens`,
+  `bindings.go:L690 @ e90b848`, `bindings.go:L706 @ e90b848`,
   `bindings.go::DeleteAccountTokens`, `bindings.go:L724 @ 4aa4b7b`.
 - Frontend storage schema bumped to 3
   (`frontend/src/accountStorage.ts`): localStorage holds metadata only —

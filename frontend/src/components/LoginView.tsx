@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   DesktopAccount, DesktopLogin, MinecraftProfiles, SelectMinecraftProfile, OfflineMinecraftID,
-  MicrosoftBeginDeviceCode,
+  MicrosoftBeginDeviceCode, MicrosoftCancel,
   MicrosoftCompleteDeviceCode,
 } from '../../wailsjs/go/main/App';
 import { BrowserOpenURL } from '../../wailsjs/runtime/runtime';
@@ -17,14 +17,9 @@ interface LoginViewProps {
 export interface LoggedInAccount {
   username: string;
   uuid: string;
-  accessToken: string;
-  clientToken: string;
+  id?: string;
   owner?: string;
   authType: 'desktop' | 'offline' | 'microsoft';
-  // Present only for Microsoft logins: the MSA refresh token that the app
-  // shell persists to the token file (90-day rolling, ADR-0007). It never
-  // reaches localStorage.
-  msaRefreshToken?: string;
 }
 
 // Device-code grant state shown while the Go side polls the MSA token
@@ -72,14 +67,12 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
 
   const choose = (id: string) => run(async () => {
     const profile = await SelectMinecraftProfile(owner, id);
-    onLoginSuccess({ authType: 'desktop', owner, username: profile.name, uuid: profile.id,
-      accessToken: '', clientToken: '' });
+    onLoginSuccess({ authType: 'desktop', owner, username: profile.name, uuid: profile.id });
   });
 
   const offline = () => run(async () => {
     const uuid = await OfflineMinecraftID(username.trim());
-    onLoginSuccess({ authType: 'offline', username: username.trim(), uuid,
-      accessToken: '', clientToken: '' });
+    onLoginSuccess({ authType: 'offline', username: username.trim(), uuid });
   });
 
   const resetMicrosoftFlow = () => {
@@ -102,29 +95,27 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
         return;
       }
       const dc = begin.data as {
-        device_code: string;
+        flow: string;
         user_code: string;
         verification_uri: string;
         expires_in: number;
         interval: number;
       };
       setDeviceCode({
-        deviceCode: dc.device_code,
+        deviceCode: dc.flow,
         userCode: dc.user_code,
         verificationUri: dc.verification_uri,
         expiresIn: dc.expires_in,
         interval: dc.interval,
       });
 
-      const complete = await MicrosoftCompleteDeviceCode(dc.device_code, dc.expires_in, dc.interval);
+      const complete = await MicrosoftCompleteDeviceCode(dc.flow);
       if (flow !== msFlowRef.current) return; // cancelled while polling
       resetMicrosoftFlow();
 
       if (complete.success && complete.data) {
         const data = complete.data as {
-          accessToken?: string;
-          clientToken?: string;
-          msaRefreshToken?: string;
+          id: string;
           uuid?: string;
           username?: string;
         };
@@ -135,10 +126,8 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
         onLoginSuccess({
           username: data.username,
           uuid: data.uuid,
-          accessToken: data.accessToken ?? '',
-          clientToken: data.clientToken || generateClientToken(),
+          id: data.id,
           authType: 'microsoft',
-          msaRefreshToken: data.msaRefreshToken,
         });
       } else {
         setError(complete.error || t('login.microsoft.failed'));
@@ -154,6 +143,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
 
   const handleMicrosoftCancel = () => {
     msFlowRef.current++;
+    if (deviceCode) void MicrosoftCancel(deviceCode.deviceCode);
     resetMicrosoftFlow();
     setError('');
   };
@@ -233,15 +223,4 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
       </div>
     </div>
   );
-}
-
-// Generate random client token (fallback for the rare case where the auth
-// response echoes no client token).
-function generateClientToken(): string {
-  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  let result = '';
-  for (let i = 0; i < 32; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
 }

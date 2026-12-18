@@ -12,7 +12,7 @@ import { BrowserOpenURL } from '../../wailsjs/runtime/runtime';
 // reach a real backend.
 vi.mock('../../wailsjs/go/main/App', () => ({
   DesktopAccount: vi.fn(), DesktopLogin: vi.fn(), MinecraftProfiles: vi.fn(), SelectMinecraftProfile: vi.fn(), OfflineMinecraftID: vi.fn(),
-  MicrosoftBeginDeviceCode: vi.fn(),
+  MicrosoftBeginDeviceCode: vi.fn(), MicrosoftCancel: vi.fn(),
   MicrosoftCompleteDeviceCode: vi.fn(),
 }));
 vi.mock('../../wailsjs/runtime/runtime', () => ({
@@ -25,7 +25,7 @@ const mockMSComplete = vi.mocked(MicrosoftCompleteDeviceCode);
 const mockOpenURL = vi.mocked(BrowserOpenURL);
 
 const deviceCodeData = {
-  device_code: 'device-1',
+  flow: 'device-1',
   user_code: 'ABCD-EFGH',
   verification_uri: 'http://127.0.0.1:8088/device',
   expires_in: 900,
@@ -49,7 +49,7 @@ describe('LoginView', () => {
     expect(screen.queryByLabelText('Password')).toBeNull();
     fireEvent.click(screen.getByText(/Armorial/));
     fireEvent.click(await screen.findByText('Steve'));
-    await waitFor(() => expect(login).toHaveBeenCalledWith({ username: 'Steve', uuid: 'p1', owner: 'owner', authType: 'desktop', accessToken: '', clientToken: '' }));
+    await waitFor(() => expect(login).toHaveBeenCalledWith({ username: 'Steve', uuid: 'p1', owner: 'owner', authType: 'desktop' }));
     expect(SelectMinecraftProfile).toHaveBeenCalledWith('owner', 'p1');
   });
 
@@ -79,7 +79,7 @@ describe('LoginView', () => {
       // The device-code stage renders the user code and the verification URL.
       expect(await screen.findByText('ABCD-EFGH')).toBeTruthy();
       expect(screen.getByText('http://127.0.0.1:8088/device')).toBeTruthy();
-      expect(mockMSComplete).toHaveBeenCalledWith('device-1', 900, 1);
+      expect(mockMSComplete).toHaveBeenCalledWith('device-1');
 
       fireEvent.click(screen.getByRole('button', { name: 'Open sign-in page' }));
       expect(mockOpenURL).toHaveBeenCalledWith('http://127.0.0.1:8088/device');
@@ -101,9 +101,9 @@ describe('LoginView', () => {
       const account: LoggedInAccount = onLoginSuccess.mock.calls[0][0];
       expect(account.username).toBe('SteveMS');
       expect(account.uuid).toBe('uuid-ms');
-      expect(account.accessToken).toBe('ms-access');
+      expect(account).not.toHaveProperty('accessToken');
       expect(account.authType).toBe('microsoft');
-      expect(account.msaRefreshToken).toBe('msa-refresh');
+      expect(account).not.toHaveProperty('msaRefreshToken');
     });
 
     it('surfaces the error when the device-code start fails', async () => {

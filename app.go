@@ -40,6 +40,9 @@ type App struct {
 
 	authService      *services.AuthService
 	microsoftService *services.MicrosoftService
+	microsoftMu      sync.Mutex
+	msDevice         *services.DeviceCodeResponse
+	msFlow           string
 	bmclService      *services.BMCLAPIService
 	launcherService  *services.LauncherService
 	javaRepo         *repository.JavaRepository

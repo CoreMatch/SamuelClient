@@ -2,11 +2,7 @@
 // WebView records contain display hints. Only Microsoft uses the old token file.
 import {
   DesktopAccount, RemoveLegacyMinecraftSessions,
-  HRPAuthValidate,
-  HRPAuthRefresh,
-  StoreAccountTokens,
-  StoreMicrosoftAccountTokens,
-  LoadAccountTokens,
+  RestoreMicrosoft,
   DeleteAccountTokens,
 } from '../wailsjs/go/main/App';
 
@@ -162,9 +158,7 @@ export interface SaveAccountResult {
   tokenStorageError: string;
 }
 
-// Save a new account to storage: tokens go to the token file, metadata to
-// localStorage. Microsoft logins pass msaRefreshToken, which is persisted
-// alongside the session pair (ADR-0007) but never touches localStorage.
+// Go persists Microsoft credentials before returning the account ID.
 export async function saveAccount(
   account: Omit<StoredAccount, 'id'> & { id?: string; msaRefreshToken?: string },
 ): Promise<SaveAccountResult> {
@@ -187,28 +181,8 @@ export async function saveAccount(
     lastUsed: true,
     legacy: account.legacy,
     id,
-    accessToken: account.accessToken,
-    clientToken: account.clientToken,
   };
-
-  let tokenStorageError = '';
-  if (newAccount.authType === 'microsoft' && newAccount.accessToken) {
-    try {
-      const result = account.msaRefreshToken
-        ? await StoreMicrosoftAccountTokens(
-            newAccount.id,
-            newAccount.accessToken,
-            newAccount.clientToken ?? '',
-            account.msaRefreshToken,
-          )
-        : await StoreAccountTokens(newAccount.id, newAccount.accessToken, newAccount.clientToken ?? '');
-      if (!result.success) {
-        tokenStorageError = result.error || 'token file store failed';
-      }
-    } catch (err) {
-      tokenStorageError = err instanceof Error ? err.message : 'token file store failed';
-    }
-  }
+  const tokenStorageError = '';
 
   // The launcher now has one signed-in identity. Replace any previous
   // metadata and remove its Microsoft token file entry after storing the new
@@ -260,25 +234,6 @@ export async function clearStoredAccounts(extraAccountIDs: string[] = []): Promi
   persistAccountsMetadata([]);
 }
 
-// loadAccountTokens hydrates one account's tokens from the token file; null
-// when nothing is stored or the backend is unreachable.
-export async function loadAccountTokens(
-  id: string,
-): Promise<{ accessToken: string; clientToken: string } | null> {
-  try {
-    const result = await LoadAccountTokens(id);
-    if (result.success && result.data) {
-      const data = result.data as { accessToken?: string; clientToken?: string };
-      if (data.accessToken) {
-        return { accessToken: data.accessToken, clientToken: data.clientToken ?? '' };
-      }
-    }
-  } catch {
-    // treated as "no tokens" below
-  }
-  return null;
-}
-
 export interface RestoredAccount {
   account: StoredAccount | null;
   needsReLogin: boolean;
@@ -312,47 +267,12 @@ export async function restoreLastUsedAccount(): Promise<RestoredAccount> {
     return { account: lastUsed, needsReLogin: false, storageError: '' };
   }
   if (lastUsed.authType !== 'microsoft') return { account: null, needsReLogin: true, storageError: '' };
-  const tokens = await loadAccountTokens(lastUsed.id);
-  if (!tokens) {
-    return { account: null, needsReLogin: true, storageError: '' };
-  }
-
-  const hydrated: StoredAccount = { ...lastUsed, ...tokens };
-
-  let valid = false;
   try {
-    const result = await HRPAuthValidate(tokens.accessToken, tokens.clientToken);
-    valid = result.success;
-  } catch (err) {
-    console.error('Failed to validate account token:', err);
-  }
-  if (valid) {
-    return { account: hydrated, needsReLogin: false, storageError: '' };
-  }
-
-  // Token invalid or unreachable: try to refresh it.
-  try {
-    const refreshed = await HRPAuthRefresh(tokens.accessToken, tokens.clientToken, hydrated.uuid);
-    if (refreshed.success && refreshed.data) {
-      const data = refreshed.data as { accessToken?: string; clientToken?: string };
-      const nextAccess = data.accessToken || tokens.accessToken;
-      const nextClient = data.clientToken || tokens.clientToken;
-      // Write the refreshed pair back to the token file; a failure only costs
-      // the next-launch silent restore, never the current session.
-      try {
-        await StoreAccountTokens(hydrated.id, nextAccess, nextClient);
-      } catch (err) {
-        console.error('Failed to persist refreshed tokens:', err);
-      }
-      return {
-        account: { ...hydrated, accessToken: nextAccess, clientToken: nextClient },
-        needsReLogin: false,
-        storageError: '',
-      };
+    if (await RestoreMicrosoft(lastUsed.id, lastUsed.uuid)) {
+      return { account: stripTokens(lastUsed), needsReLogin: false, storageError: '' };
     }
   } catch (err) {
-    console.error('Failed to refresh account token:', err);
+    return { account: null, needsReLogin: true, storageError: String(err) };
   }
-
   return { account: null, needsReLogin: true, storageError: '' };
 }

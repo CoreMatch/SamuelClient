@@ -53,7 +53,7 @@ function fileToBase64(file: File): Promise<string> {
 
 export default function ProfileView({ account, onSignIn, onSignOut }: ProfileViewProps) {
   const sessionRef = account?.authType === 'desktop' && account.owner
-    ? 'desktop:' + account.owner : account?.accessToken ?? '';
+    ? 'desktop:' + account.owner : account?.authType === 'microsoft' ? 'microsoft:' + account.id : '';
   const playerUUID = account?.uuid ?? '';
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [textureDownloadBaseUrl, setTextureDownloadBaseUrl] = useState('');

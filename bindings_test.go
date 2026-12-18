@@ -1018,8 +1018,8 @@ func TestLaunchGameJoinTargetPreflight(t *testing.T) {
 		VersionID:   "1.99",
 		Username:    "u",
 		UUID:        "id",
-		AccessToken: "at",
-		ClientToken: "ct",
+		accessToken: "at",
+		clientToken: "ct",
 	}
 
 	// Invalid host grammar (argument-injection attempt) is rejected.
@@ -1053,8 +1053,8 @@ func TestLaunchGameDiagnosticsBinding(t *testing.T) {
 		VersionID:     "1.99-never-installed",
 		Username:      "u",
 		UUID:          "id",
-		AccessToken:   "binding-token-9d1c",
-		ClientToken:   "binding-client-4a7f",
+		accessToken:   "binding-token-9d1c",
+		clientToken:   "binding-client-4a7f",
 		AuthType:      "microsoft",
 		GameDir:       gameDir,
 		JavaPath:      filepath.Join(gameDir, "bin", "java"),
@@ -1432,4 +1432,50 @@ func (a *App) HRPAuthLogin(username, password, clientToken string) *models.ApiRe
 		clientToken = newClientToken()
 	}
 	return a.authService.AuthenticateWithHRPAuth(username, password, clientToken)
+}
+
+// HRPAuthRefresh refreshes an access token, optionally binding it to a
+// specific profile.
+func (a *App) HRPAuthRefresh(accessToken, clientToken, selectedProfileID string) *models.ApiResponse {
+	if accessToken == "" || clientToken == "" {
+		return &models.ApiResponse{Success: false, Error: "access token and client token are required"}
+	}
+	return a.authService.RefreshHRPAuthTokenWithProfile(accessToken, clientToken, selectedProfileID)
+}
+
+// HRPAuthValidate checks whether a stored access token is still valid.
+func (a *App) HRPAuthValidate(accessToken, clientToken string) *models.ApiResponse {
+	if accessToken == "" {
+		return &models.ApiResponse{Success: false, Error: "access token is required"}
+	}
+	return a.authService.ValidateHRPAuthToken(accessToken, clientToken)
+}
+
+func TestMicrosoftRotationStaysInGo(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/authserver/validate", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
+	mux.HandleFunc("/authserver/refresh", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, hrpauthAuthResponse) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	pointHRPAuthAt(t, srv.URL)
+	app := newTestApp()
+	app.tokenStore = services.NewFileTokenStore(filepath.Join(t.TempDir(), "tokens.json"))
+	pair := services.TokenPair{AccessToken: "old", ClientToken: "client", MSARefreshToken: "long"}
+	if err := app.tokenStore.Set("ms", pair); err != nil {
+		t.Fatal(err)
+	}
+	if !app.RestoreMicrosoft("ms", "p1") || app.RestoreMicrosoft("ms", "p2") {
+		t.Fatal("Microsoft profile binding")
+	}
+	stored, err := app.tokenStore.Get("ms")
+	if err != nil || stored.MSARefreshToken != "long" || stored.AccessToken != "access-123" || stored.ClientToken != "client-456" {
+		t.Fatal("incomplete rotation")
+	}
+	var req LaunchGameRequest
+	if err = json.Unmarshal([]byte(`{"access_token":"secret","client_token":"client"}`), &req); err != nil || req.accessToken != "" || req.clientToken != "" {
+		t.Fatal("launch must ignore WebView tokens")
+	}
+	if _, err = app.textureGrant("arbitrary"); err == nil {
+		t.Fatal("accepted bearer input")
+	}
 }

@@ -25,7 +25,7 @@ const account: StoredAccount = {
   id: 'acct-1',
   username: 'Player',
   uuid: '0b9f1c2e-0000-0000-0000-000000000000',
-  authType: 'hrpauth',
+  authType: 'desktop', owner: 'subject',
   accessToken: 'token',
   clientToken: 'client',
 };
@@ -94,10 +94,10 @@ describe('launchInstance (A1)', () => {
 });
 
 describe('session and java selection (A4)', () => {
-  it('classifies a missing or token-less session', () => {
+  it('classifies a missing or incomplete account reference', () => {
     expect(sessionGap(null)).toBe('missing');
-    expect(sessionGap({ ...account, accessToken: undefined })).toBe('expired');
-    expect(sessionGap({ ...account, clientToken: undefined })).toBe('expired');
+    expect(sessionGap({ ...account, owner: undefined })).toBe('expired');
+    expect(sessionGap({ ...account, authType: 'microsoft', id: '' })).toBe('expired');
     expect(sessionGap(account)).toBeNull();
   });
 

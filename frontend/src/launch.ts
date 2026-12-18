@@ -90,8 +90,7 @@ export function buildLaunchRequest(
     version_type: target.type,
     username: account.username,
     uuid: account.uuid,
-    access_token: account.accessToken ?? '',
-    client_token: account.clientToken ?? '',
+    account_id: account.id,
     auth_type: account.authType,
     desktop_owner: account.owner,
     authlib_jar: '',
@@ -182,8 +181,5 @@ export async function loadGlobalSettings(): Promise<LaunchSettings> {
 export function sessionGap(account: StoredAccount | null): 'missing' | 'expired' | null {
   if (!account) return 'missing';
   if (account.authType === 'offline' || (account.authType === 'desktop' && account.owner)) return null;
-  // Tokens are hydrated from the token file (ADR-0008); a session without
-  // them must re-authenticate instead of launching.
-  if (!account.accessToken || !account.clientToken) return 'expired';
-  return null;
+  return account.authType === 'microsoft' && account.id ? null : 'expired';
 }

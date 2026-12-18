@@ -65,6 +65,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -510,35 +511,17 @@ func scanInstalledVersions(gameDir string) []InstalledVersion {
 	return out
 }
 
-// ==================== Auth (write / sensitive) ====================
-//
-// These carry credentials or session tokens. They run in-process via the
-// Wails binding and never traverse a local HTTP socket (ADR-0004). None of
-// the values are written to logs.
-
-// HRPAuthRefresh refreshes an access token, optionally binding it to a
-// specific profile.
-func (a *App) HRPAuthRefresh(accessToken, clientToken, selectedProfileID string) *models.ApiResponse {
-	if accessToken == "" || clientToken == "" {
-		return &models.ApiResponse{Success: false, Error: "access token and client token are required"}
-	}
-	return a.authService.RefreshHRPAuthTokenWithProfile(accessToken, clientToken, selectedProfileID)
-}
-
-// HRPAuthValidate checks whether a stored access token is still valid.
-func (a *App) HRPAuthValidate(accessToken, clientToken string) *models.ApiResponse {
-	if accessToken == "" {
-		return &models.ApiResponse{Success: false, Error: "access token is required"}
-	}
-	return a.authService.ValidateHRPAuthToken(accessToken, clientToken)
-}
-
 // Desktop profiles pass a non-secret account reference. Microsoft uses
 // its independent native session. Never return the scoped grant to Wails.
 func (a *App) textureGrant(ref string) (string, error) {
 	owner, desktop := strings.CutPrefix(ref, "desktop:")
 	if !desktop {
-		return ref, nil
+		id, ok := strings.CutPrefix(ref, "microsoft:")
+		if !ok || id == "" {
+			return "", errors.New("sign in again")
+		}
+		pair, err := a.microsoftPair(id, "")
+		return pair.AccessToken, err
 	}
 	grant, err := a.desktop.Exchange(a.ctx, owner, minecraft.Resource, "minecraft.profiles", "")
 	return grant.Access, err
@@ -585,80 +568,109 @@ func (a *App) DeleteProfileTexture(yggdrasilAccessToken, profileID, textureType 
 // Services token at the HA side. The MSA refresh token is persisted in the local
 // token file alongside the Yggdrasil session tokens.
 
-// MicrosoftBeginDeviceCode starts the MSA device-code flow. The frontend shows
-// the returned user_code + verification_uri, then calls
-// MicrosoftCompleteDeviceCode with the device_code.
+// Only the user-visible challenge and an opaque operation ID cross the bridge.
 func (a *App) MicrosoftBeginDeviceCode() *models.ApiResponse {
 	dc, err := a.microsoftService.StartDeviceCode()
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+		return &models.ApiResponse{Error: "Microsoft sign-in unavailable"}
 	}
-	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
-		"device_code":      dc.DeviceCode,
-		"user_code":        dc.UserCode,
-		"verification_uri": dc.VerificationURI,
-		"expires_in":       dc.ExpiresIn,
-		"interval":         dc.Interval,
+	a.microsoftMu.Lock()
+	defer a.microsoftMu.Unlock()
+	a.msDevice = dc
+	a.msFlow = newClientToken()
+	return &models.ApiResponse{Success: true, Data: map[string]any{
+		"flow": a.msFlow, "user_code": dc.UserCode, "verification_uri": dc.VerificationURI,
+		"expires_in": dc.ExpiresIn, "interval": dc.Interval,
 	}}
 }
 
-// MicrosoftCompleteDeviceCode polls the device-code grant, walks the
-// XBL/XSTS/Minecraft chain, and exchanges the MC token for an HA Yggdrasil
-// session. It returns the session tokens, the MSA refresh token (for token file
-// storage) and the resolved identity; the frontend persists metadata and calls
-// StoreMicrosoftAccountTokens.
-func (a *App) MicrosoftCompleteDeviceCode(deviceCode string, expiresIn, interval int) *models.ApiResponse {
-	if deviceCode == "" {
-		return &models.ApiResponse{Success: false, Error: "device code is required"}
+func (a *App) MicrosoftCancel(flow string) {
+	a.microsoftMu.Lock()
+	defer a.microsoftMu.Unlock()
+	if a.msFlow == flow {
+		a.msDevice = nil
+		a.msFlow = ""
 	}
-	dc := &services.DeviceCodeResponse{DeviceCode: deviceCode, ExpiresIn: expiresIn, Interval: interval}
+}
 
+func (a *App) MicrosoftCompleteDeviceCode(flow string) *models.ApiResponse {
+	failed := &models.ApiResponse{Error: "Microsoft sign-in failed"}
+	a.microsoftMu.Lock()
+	if flow == "" || flow != a.msFlow || a.msDevice == nil {
+		a.microsoftMu.Unlock()
+		return failed
+	}
+	dc := a.msDevice
+	a.msDevice = nil
+	a.microsoftMu.Unlock()
 	msa, err := a.microsoftService.PollDeviceCode(dc)
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+		return failed
 	}
-	mcToken, err := a.microsoftService.FullChain(msa.AccessToken)
+	mc, err := a.microsoftService.FullChain(msa.AccessToken)
 	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+		return failed
 	}
-	exch, err := a.microsoftService.Exchange(mcToken, "")
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+	exch, err := a.microsoftService.Exchange(mc, newClientToken())
+	if err != nil || exch.SelectedProfile == nil || exch.SelectedProfile.ID == "" || exch.SelectedProfile.Name == "" || exch.AccessToken == "" || exch.ClientToken == "" {
+		return failed
 	}
-
-	uuid, name := "", ""
-	if exch.SelectedProfile != nil {
-		uuid = exch.SelectedProfile.ID
-		name = exch.SelectedProfile.Name
+	a.microsoftMu.Lock()
+	defer a.microsoftMu.Unlock()
+	if a.msFlow != flow {
+		return failed
 	}
-
-	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
-		"accessToken":     exch.AccessToken,
-		"clientToken":     exch.ClientToken,
-		"msaRefreshToken": msa.RefreshToken,
-		"uuid":            uuid,
-		"username":        name,
-		"claimRequired":   exch.ClaimRequired,
-	}}
+	a.msFlow = ""
+	profile := exch.SelectedProfile
+	id := "ms-" + profile.ID
+	pair := services.TokenPair{AccessToken: exch.AccessToken, ClientToken: exch.ClientToken, MSARefreshToken: msa.RefreshToken, Profile: profile.ID}
+	if err = a.tokenStore.Set(id, pair); err != nil {
+		return &models.ApiResponse{Error: "Cannot save Microsoft session"}
+	}
+	return &models.ApiResponse{Success: true, Data: map[string]any{"id": id, "uuid": profile.ID, "username": profile.Name}}
 }
 
-// StoreMicrosoftAccountTokens persists a Microsoft account's token triple
-// (Yggdrasil access/client + MSA refresh token) in the token file.
-func (a *App) StoreMicrosoftAccountTokens(id, accessToken, clientToken, msaRefreshToken string) *models.ApiResponse {
-	if id == "" {
-		return &models.ApiResponse{Success: false, Error: "account id is required"}
+// Persist rotations under the same profile and preserve the independent MSA refresh token.
+func (a *App) microsoftPair(id, profile string) (services.TokenPair, error) {
+	a.microsoftMu.Lock()
+	defer a.microsoftMu.Unlock()
+	var empty services.TokenPair
+	invalid := errors.New("sign in to Microsoft again")
+	if id == "" || a.tokenStore == nil {
+		return empty, invalid
 	}
-	if accessToken == "" {
-		return &models.ApiResponse{Success: false, Error: "access token is required"}
+	pair, err := a.tokenStore.Get(id)
+	if err != nil || pair.ClientToken == "" || pair.AccessToken == "" || pair.Profile == "" && pair.MSARefreshToken == "" || profile != "" && pair.Profile != "" && pair.Profile != profile {
+		return empty, invalid
 	}
-	if err := a.tokenStore.Set(id, services.TokenPair{
-		AccessToken:     accessToken,
-		ClientToken:     clientToken,
-		MSARefreshToken: msaRefreshToken,
-	}); err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
+	if profile == "" {
+		profile = pair.Profile
 	}
-	return &models.ApiResponse{Success: true}
+	if profile == "" {
+		return empty, invalid
+	}
+	if a.authService.ValidateHRPAuthToken(pair.AccessToken, pair.ClientToken).Success {
+		return pair, nil
+	}
+	result := a.authService.RefreshHRPAuthTokenWithProfile(pair.AccessToken, pair.ClientToken, profile)
+	fresh, ok := result.Data.(services.AuthlibAuthResponse)
+	if !result.Success || !ok || fresh.AccessToken == "" || fresh.SelectedProfile.ID != profile {
+		return empty, invalid
+	}
+	pair.AccessToken = fresh.AccessToken
+	pair.Profile = profile
+	if fresh.ClientToken != "" {
+		pair.ClientToken = fresh.ClientToken
+	}
+	if err = a.tokenStore.Set(id, pair); err != nil {
+		return empty, err
+	}
+	return pair, nil
+}
+
+func (a *App) RestoreMicrosoft(id, profile string) bool {
+	_, err := a.microsoftPair(id, profile)
+	return err == nil
 }
 
 // newClientToken generates a random 32-character client token.
@@ -676,51 +688,12 @@ func newClientToken() string {
 	return string(buf)
 }
 
-// ==================== Token storage (write / sensitive) ====================
-//
-// Session tokens live in the local token file, not in the frontend's
-// localStorage (ADR-0008). The frontend keeps only non-sensitive account
-// metadata and calls these bindings to persist, load, or drop the token pair
-// of one account. Values are never written to logs.
-
-// StoreAccountTokens persists the token pair of one account in the local
-// token file, keyed by the stable account id. Callers treat a failure as
-// "keep the previous state and warn" — the frontend migration relies on that
-// to stay loss-free.
-func (a *App) StoreAccountTokens(id, accessToken, clientToken string) *models.ApiResponse {
-	if id == "" {
-		return &models.ApiResponse{Success: false, Error: "account id is required"}
-	}
-	if accessToken == "" {
-		return &models.ApiResponse{Success: false, Error: "access token is required"}
-	}
-	if err := a.tokenStore.Set(id, services.TokenPair{AccessToken: accessToken, ClientToken: clientToken}); err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-	return &models.ApiResponse{Success: true}
-}
-
-// LoadAccountTokens returns the stored token pair of one account. A missing
-// entry is reported as success=false with error "token entry not found" so
-// the frontend can distinguish re-login-needed from a broken backend.
-func (a *App) LoadAccountTokens(id string) *models.ApiResponse {
-	if id == "" {
-		return &models.ApiResponse{Success: false, Error: "account id is required"}
-	}
-	pair, err := a.tokenStore.Get(id)
-	if err != nil {
-		return &models.ApiResponse{Success: false, Error: err.Error()}
-	}
-	return &models.ApiResponse{Success: true, Data: map[string]interface{}{
-		"accessToken": pair.AccessToken,
-		"clientToken": pair.ClientToken,
-	}}
-}
-
 // DeleteAccountTokens removes the stored token pair of one account. Deleting
 // a missing entry succeeds so account removal cannot fail on a token file that
 // is already clean (or unavailable).
 func (a *App) DeleteAccountTokens(id string) *models.ApiResponse {
+	a.microsoftMu.Lock()
+	defer a.microsoftMu.Unlock()
 	if id == "" {
 		return &models.ApiResponse{Success: false, Error: "account id is required"}
 	}
@@ -1020,8 +993,9 @@ type LaunchGameRequest struct {
 	VersionType  string `json:"version_type"`
 	Username     string `json:"username"`
 	UUID         string `json:"uuid"`
-	AccessToken  string `json:"access_token"`
-	ClientToken  string `json:"client_token"`
+	AccountID    string `json:"account_id,omitempty"`
+	accessToken  string
+	clientToken  string
 	AuthType     string `json:"auth_type"`
 	// Optional override; empty launches with the agent bundled in the
 	// binary (ADR-0009).
@@ -1062,15 +1036,22 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 			return &models.ApiResponse{Error: "请先登录 Armorial"}
 		}
 		req.AuthType = "hrpauth"
-		req.AuthlibJar, req.AuthlibMeta, req.AccessToken, req.ClientToken = "", "", "", ""
+		req.AuthlibJar, req.AuthlibMeta, req.accessToken, req.clientToken = "", "", "", ""
 	case req.AuthType == "offline":
 		id, err := minecraft.OfflineID(req.Username)
 		if err != nil || req.HandoffID != "" || req.JoinServer != "" {
 			return &models.ApiResponse{Error: "离线角色无法参加匹配，或角色名无效"}
 		}
-		req.UUID, req.AccessToken, req.ClientToken = id, "0", "0"
+		req.UUID, req.accessToken, req.clientToken = id, "0", "0"
 		req.AuthlibJar, req.AuthlibMeta = "", ""
-	case req.AccessToken == "" || req.ClientToken == "":
+	case req.AuthType == "microsoft" && req.accessToken == "":
+		pair, err := a.microsoftPair(req.AccountID, req.UUID)
+		if err != nil {
+			return &models.ApiResponse{Error: err.Error()}
+		}
+		req.AuthlibJar, req.AuthlibMeta = "", ""
+		req.accessToken, req.clientToken = pair.AccessToken, pair.ClientToken
+	case req.accessToken == "" || req.clientToken == "":
 		return &models.ApiResponse{Success: false, Error: "access token and client token are required"}
 	}
 
@@ -1201,18 +1182,18 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		if err != nil {
 			return preparingFail(err.Error())
 		}
-		req.Username, req.AccessToken, req.ClientToken = native.Selected.Name, native.Access, native.Client
+		req.Username, req.accessToken, req.clientToken = native.Selected.Name, native.Access, native.Client
 	}
 	account := &models.MinecraftAccount{
 		Username:    req.Username,
 		UUID:        req.UUID,
-		AccessToken: req.AccessToken,
-		ClientToken: req.ClientToken,
+		AccessToken: req.accessToken,
+		ClientToken: req.clientToken,
 		AuthType:    req.AuthType,
 	}
 
 	logCallback := func(source, line string) {
-		for _, secret := range []string{req.AccessToken, req.ClientToken} {
+		for _, secret := range []string{req.accessToken, req.clientToken} {
 			if secret != "" && secret != "0" {
 				line = strings.ReplaceAll(line, secret, "[redacted]")
 			}

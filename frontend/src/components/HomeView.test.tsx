@@ -38,7 +38,7 @@ const account: StoredAccount = {
   uuid: 'uuid-1',
   accessToken: 'access-1',
   clientToken: 'client-1',
-  authType: 'hrpauth',
+  authType: 'desktop', owner: 'subject',
 };
 
 const version: InstalledVersion = { id: '1.99', type: 'release', installed: true };
@@ -139,8 +139,8 @@ describe('HomeView', () => {
     expect(request.version_id).toBe('1.99');
     expect(request.username).toBe('Steve');
     expect(request.uuid).toBe('uuid-1');
-    expect(request.access_token).toBe('access-1');
-    expect(request.client_token).toBe('client-1');
+    expect(request).not.toHaveProperty('access_token');
+    expect(request).not.toHaveProperty('client_token');
   });
 
   it('shows the backend error when launching fails', async () => {

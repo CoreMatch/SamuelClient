@@ -23,7 +23,7 @@ const account: StoredAccount = {
   id: 'account-1',
   username: 'Steve',
   uuid: '0123456789abcdef0123456789abcdef',
-  authType: 'hrpauth',
+  authType: 'desktop', owner: 'subject',
   accessToken: 'session-token',
   clientToken: 'client-token',
 };
@@ -61,7 +61,7 @@ describe('ProfileView', () => {
     expect(screen.getByText('Not set')).toBeTruthy();
     expect(screen.queryByLabelText('Skin model')).toBeNull();
     expect(await screen.findByTestId('skin-viewer-3d')).toBeTruthy();
-    expect(mockGetTextures).toHaveBeenCalledWith('session-token');
+    expect(mockGetTextures).toHaveBeenCalledWith('desktop:subject');
   });
 
   it('uses the exchanged Yggdrasil session for Microsoft sign-ins, not OAuth credentials', async () => {
@@ -75,7 +75,7 @@ describe('ProfileView', () => {
 
     await screen.findByRole('heading', { name: 'Steve' });
 
-    expect(mockGetTextures).toHaveBeenCalledWith('yggdrasil-session-from-microsoft-exchange');
+    expect(mockGetTextures).toHaveBeenCalledWith('microsoft:account-1');
     expect(mockGetTextures).not.toHaveBeenCalledWith('msa-oauth-refresh-token');
   });
 
@@ -97,7 +97,7 @@ describe('ProfileView', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
 
     await waitFor(() => {
-      expect(mockDeleteTexture).toHaveBeenCalledWith(account.accessToken, account.uuid, 'cape');
+      expect(mockDeleteTexture).toHaveBeenCalledWith('desktop:subject', account.uuid, 'cape');
     });
     expect(await screen.findByText('Cape removed successfully.')).toBeTruthy();
   });

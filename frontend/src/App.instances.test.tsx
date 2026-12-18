@@ -18,7 +18,7 @@ const signedAccount: StoredAccount = {
   id: 'acct-1',
   username: 'Player',
   uuid: '0b9f1c2e-0000-0000-0000-000000000000',
-  authType: 'hrpauth',
+  authType: 'desktop', owner: 'subject',
   accessToken: 'token',
   clientToken: 'client',
 };
