@@ -15,14 +15,16 @@ import (
 )
 
 type Client struct {
-	store       Store
-	http        *http.Client
-	mu          sync.Mutex
-	parent      string
-	expiry      time.Time
-	generation  string
-	cancelLogin context.CancelFunc
-	attempt     string
+	cleanupPending atomic.Bool
+	lastHandle     string
+	store          Store
+	http           *http.Client
+	mu             sync.Mutex
+	parent         string
+	expiry         time.Time
+	generation     string
+	cancelLogin    context.CancelFunc
+	attempt        string
 }
 
 func New(dir string) *Client {
@@ -88,7 +90,13 @@ func (c *Client) pair(ctx context.Context, fields map[string]string) (Account, t
 	return a, pair, nil
 }
 
+var errCleanup = errors.New("local sign-out incomplete, check the session folder permissions and retry before restarting")
+var errRemote = errors.New("signed out locally, remote revocation unconfirmed and will be retried")
+
 func (c *Client) Subject() (string, error) {
+	if c.cleanupPending.Load() {
+		return "", errCleanup
+	}
 	a, err := c.store.Current()
 	if err != nil {
 		return "", err
@@ -100,6 +108,11 @@ func (c *Client) Subject() (string, error) {
 }
 
 func (c *Client) Login(ctx context.Context, open func(string)) (string, error) {
+	if c.cleanupPending.Load() {
+		if err := c.Logout(ctx); err != nil && err != errRemote {
+			return "", err
+		}
+	}
 	c.mu.Lock()
 	if c.cancelLogin != nil {
 		c.cancelLogin()
@@ -145,6 +158,7 @@ func (c *Client) Login(ctx context.Context, open func(string)) (string, error) {
 }
 
 func (c *Client) install(a Account, pair tokenResult, start time.Time) {
+	c.lastHandle = a.RevokeHandle
 	c.generation = a.Generation
 	c.parent = pair.Access
 	c.expiry = start.Add(time.Duration(pair.Lifetime) * time.Second)
@@ -153,6 +167,9 @@ func (c *Client) install(a Account, pair tokenResult, start time.Time) {
 // Called with mu held. The subject chosen by a caller must still be active
 // when the request reaches Core, including after a concurrent switch.
 func (c *Client) ensure(ctx context.Context, subject string) error {
+	if c.cleanupPending.Load() {
+		return errCleanup
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -230,6 +247,19 @@ func (c *Client) revoke(ctx context.Context, handle string) error {
 }
 
 func (c *Client) RetryRevocations(ctx context.Context) error {
+	if c.cleanupPending.Load() {
+		c.mu.Lock()
+		if c.cleanupPending.Load() {
+			if err := c.retireLocal(); err != nil {
+				c.mu.Unlock()
+				return err
+			}
+		}
+		c.mu.Unlock()
+	}
+	return c.drainRevocations(ctx)
+}
+func (c *Client) drainRevocations(ctx context.Context) error {
 	pending, err := c.store.Pending()
 	if err != nil {
 		return err
@@ -245,8 +275,28 @@ func (c *Client) RetryRevocations(ctx context.Context) error {
 	return nil
 }
 
+// Called under mu. Leave the client blocked across permission errors until
+// the same family has been retired durably. Never retire a replacement.
+func (c *Client) retireLocal() error {
+	a, err := c.store.Current()
+	if err == nil {
+		if c.lastHandle != "" && c.lastHandle != a.RevokeHandle {
+			return errCleanup
+		}
+		c.lastHandle = a.RevokeHandle
+		err = c.store.Logout(a.Generation)
+	}
+	if err != nil && !errors.Is(err, ErrLoginRequired) {
+		return errCleanup
+	}
+	c.lastHandle = ""
+	c.cleanupPending.Store(false)
+	return nil
+}
+
 func (c *Client) Logout(ctx context.Context) error {
 	c.mu.Lock()
+	c.cleanupPending.Store(true)
 	if c.cancelLogin != nil {
 		c.cancelLogin()
 		c.cancelLogin = nil
@@ -254,16 +304,17 @@ func (c *Client) Logout(ctx context.Context) error {
 	c.attempt = ""
 	c.parent = ""
 	c.generation = ""
-	a, err := c.store.Current()
-	if err == nil {
-		err = c.store.Logout(a.Generation)
-	}
+	err := c.retireLocal()
+	handle := c.lastHandle
 	c.mu.Unlock()
-	if err != nil && !errors.Is(err, ErrLoginRequired) {
-		if a.RevokeHandle != "" {
-			c.revoke(ctx, a.RevokeHandle)
+	if err != nil {
+		if handle != "" {
+			_ = c.revoke(ctx, handle)
 		}
 		return err
 	}
-	return c.RetryRevocations(ctx)
+	if err = c.drainRevocations(ctx); err != nil {
+		return errRemote
+	}
+	return nil
 }

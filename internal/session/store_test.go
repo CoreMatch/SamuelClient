@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,5 +80,88 @@ func TestRejectInvalidSession(t *testing.T) {
 	}
 	if _, err := s.Current(); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
+	}
+}
+
+func TestMoveAndInterruptedRotation(t *testing.T) {
+	root := t.TempDir()
+	s := Store{filepath.Join(root, "portable"), "issuer", "client"}
+	if err := os.Mkdir(s.DataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := Account{"player", "first", time.Now().Add(time.Hour), "family", "one"}
+	if err := s.Login(a); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(root, "moved")
+	if err := os.Rename(s.DataDir, moved); err != nil {
+		t.Fatal(err)
+	}
+	s.DataDir = moved
+	if got, err := s.Current(); err != nil || got.RefreshToken != a.RefreshToken {
+		t.Fatal("move lost session")
+	}
+	wrong := s
+	wrong.Issuer = "another issuer"
+	if _, err := wrong.Current(); err != ErrInvalid {
+		t.Fatal("trusted another issuer")
+	}
+	if err := s.Rotate("one", func(Account) (Account, error) { return Account{}, errUnsent }); err != errUnsent {
+		t.Fatal(err)
+	}
+	// Simulate process loss after the durable precommit but before receiving a reply.
+	interrupted := false
+	func() {
+		defer func() {
+			if recover() == "power loss" {
+				interrupted = true
+			}
+		}()
+		_ = s.Rotate("one", func(Account) (Account, error) { panic("power loss") })
+	}()
+	if !interrupted {
+		t.Fatal("unsent generation was not restored")
+	}
+	if _, err := s.Current(); err != ErrLoginRequired {
+		t.Fatal("replayed interrupted generation")
+	}
+	pending, err := s.Pending()
+	if err != nil || len(pending) != 1 || pending[0] != a.RevokeHandle {
+		t.Fatal("lost revocation handle")
+	}
+}
+
+func TestFailedLogoutRemainsBlockedUntilCleanup(t *testing.T) {
+	c := New(t.TempDir())
+	c.store.Issuer = "http://127.0.0.1:1"
+	a := Account{"player", "first", time.Now().Add(time.Hour), "family", "one"}
+	if err := c.store.Login(a); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(c.store.DataDir, "auth", "session.lock")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Logout(t.Context()); err != errCleanup {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Subject(); err != errCleanup {
+		t.Fatal("reopened failed logout")
+	}
+	if err := c.RetryRevocations(t.Context()); err == nil {
+		t.Fatal("expected offline revocation")
+	}
+	if _, err := c.Subject(); err != ErrLoginRequired {
+		t.Fatal("restored old user")
+	}
+	data, err := os.ReadFile(filepath.Join(c.store.DataDir, "auth", "session.json"))
+	if err != nil || strings.Contains(string(data), "first") || !strings.Contains(string(data), "family") {
+		t.Fatal("offline logout must retain only the revoke handle")
 	}
 }
