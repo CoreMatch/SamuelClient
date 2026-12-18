@@ -11,6 +11,7 @@ import (
 )
 
 var (
+	errUnsent        = errors.New("cannot connect to Armorial Core")
 	ErrLoginRequired = errors.New("sign in to SamuelClient")
 	ErrChanged       = errors.New("the SamuelClient account changed")
 	ErrInvalid       = errors.New("invalid local session file")
@@ -161,6 +162,13 @@ func (s Store) Rotate(generation string, exchange func(Account) (Account, error)
 			return ErrLoginRequired
 		}
 		next, err := exchange(old)
+		if errors.Is(err, errUnsent) {
+			r.Active = &old
+			r.Pending = r.Pending[:len(r.Pending)-1]
+			if restoreErr := save(); restoreErr != nil {
+				return restoreErr
+			}
+		}
 		if err != nil {
 			return err
 		}
