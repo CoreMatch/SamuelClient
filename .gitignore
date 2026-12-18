@@ -44,3 +44,5 @@ yarn-error.log*
 
 HRPMLW
 MC-Contract
+
+/internal/games/rw/game/agent/rw.jar

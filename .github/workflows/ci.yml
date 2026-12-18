@@ -49,7 +49,9 @@ jobs:
           touch frontend/dist/.gitkeep
 
       - name: Generate Wails bindings
-        run: wails generate module
+        run: |
+          bash packaging/build-rw.sh
+          wails generate module
 
       - name: Set up Node
         uses: actions/setup-node@v7

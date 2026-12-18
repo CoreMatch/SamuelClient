@@ -6,6 +6,9 @@
   "frontend:build": "npm run build",
   "frontend:dev:watcher": "npm run dev",
   "frontend:dev:serverUrl": "auto",
+  "preBuildHooks": {
+    "linux/amd64": "bash ../../packaging/build-rw.sh"
+  },
   "build:tags": "webkit2_41",
   "author": {
     "name": "Samuel",
