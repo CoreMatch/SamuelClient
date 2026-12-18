@@ -211,3 +211,22 @@ func TestAdoptLegacyDataNoLegacy(t *testing.T) {
 		t.Errorf("no-legacy adoption must be a no-op: err=%v entries=%d", err, len(entries))
 	}
 }
+
+func TestSessionLocationSurvivesPermissionChanges(t *testing.T) {
+	portable, user := t.TempDir(), t.TempDir()
+	exe := filepath.Join(portable, "SamuelClient")
+	if chooseDataDir(exe, user) != portable {
+		t.Fatal("missing portable preference")
+	}
+	for _, dir := range []string{user, portable} {
+		if err := os.Mkdir(filepath.Join(dir, "auth"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "auth", "session.json"), []byte("invalid"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if chooseDataDir(exe, user) != dir {
+			t.Fatal("changed established location")
+		}
+	}
+}

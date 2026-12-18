@@ -64,6 +64,23 @@ func (s Store) locked(fn func(*record, func() error) error) error {
 	if err = lockExclusive(lock); err != nil {
 		return err
 	}
+	// The stable lock excludes all active writers. Only discard our regular,
+	// private remnants, never import a partial rotation.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if ok, _ := filepath.Match(".session-[0-9]*", entry.Name()); !ok {
+			continue
+		}
+		tmp := filepath.Join(dir, entry.Name())
+		if private(tmp, false) == nil {
+			if err = os.Remove(tmp); err != nil {
+				return err
+			}
+		}
+	}
 	if err = checkFile(path); err != nil {
 		return err
 	}

@@ -119,8 +119,21 @@ func (a *App) startup(ctx context.Context) {
 		fmt.Printf("Failed to initialize database: %v\n", err)
 	}
 
-	go func() { _ = a.desktop.RetryRevocations(ctx) }()
-	a.startInterop()
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			_ = a.desktop.RetryRevocations(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	if ipc.Channel == "release" {
+		a.startInterop()
+	}
 	server, err := ipc.Start(arenaHost{a})
 	if err != nil {
 		fmt.Printf("[arena] local session unavailable: %v\n", err)
@@ -137,7 +150,9 @@ func (a *App) startup(ctx context.Context) {
 		a.followDeepLink(link)
 	}
 
-	a.startUpdateCheck()
+	if ipc.Channel == "release" {
+		a.startUpdateCheck()
+	}
 }
 
 // startInterop brings up the loopback handoff listener and publishes the

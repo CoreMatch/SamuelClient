@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,15 +34,33 @@ var DataDirFn = defaultDataDir
 func DataDir() string { return DataDirFn() }
 
 var defaultDataDir = sync.OnceValue(func() string {
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		if dirWritable(dir) {
-			return dir
+	home, _ := os.UserHomeDir()
+	if ipc.Channel == "development" {
+		dir := filepath.Join(home, ".hrpml-dev")
+		_ = os.MkdirAll(dir, 0700)
+		return dir
+	}
+	exe, _ := os.Executable()
+	return chooseDataDir(exe, filepath.Join(home, ".hrpml"))
+})
+
+// Prefer an established session over a newly writable location. A permission
+// error must reach the session store rather than trigger a new login elsewhere.
+func chooseDataDir(exe, fallback string) string {
+	if exe == "" {
+		return fallback
+	}
+	dir := filepath.Dir(exe)
+	for _, candidate := range []string{dir, fallback} {
+		if _, err := os.Lstat(filepath.Join(candidate, "auth", "session.json")); !os.IsNotExist(err) {
+			return candidate
 		}
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".hrpml")
-})
+	if dirWritable(dir) {
+		return dir
+	}
+	return fallback
+}
 
 func dirWritable(dir string) bool {
 	f, err := os.CreateTemp(dir, ".samuel-write-probe-*")
@@ -67,6 +86,9 @@ func DefaultConfig() *Config {
 // SQLite sidecar files move with the database so a WAL left by a crash stays
 // recoverable.
 func AdoptLegacyData(dir string) {
+	if ipc.Channel == "development" {
+		return
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return

@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"fmt"
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 	"os"
 
 	"HRPMLW/internal/interop"
@@ -37,6 +38,10 @@ func main() {
 	app.HandleDeepLinkArg(interop.FindDeepLinkArg(os.Args))
 
 	// Create application with options
+	instanceID := "com.corematch.samuelclient"
+	if ipc.Channel == "development" {
+		instanceID += ".dev"
+	}
 	err := wails.Run(&options.App{
 		Title:  "Samuel Client",
 		Width:  1024,
@@ -51,7 +56,7 @@ func main() {
 		// while the launcher already runs) redirects its argv here instead
 		// of starting a parallel process (INTEROP-SPEC §7).
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId: "com.corematch.samuelclient",
+			UniqueId: instanceID,
 			OnSecondInstanceLaunch: func(secondInstanceData options.SecondInstanceData) {
 				app.HandleDeepLinkArg(interop.FindDeepLinkArg(secondInstanceData.Args))
 				if app.ctx != nil {
