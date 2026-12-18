@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Asset, type AssetId } from '@ha/ui';
+import Warfare from './components/Warfare';
 import HomeView from './components/HomeView';
 import InstanceLibrary from './components/InstanceLibrary';
 import VersionManager from './components/VersionManager';
@@ -50,7 +51,7 @@ import { EventsOn, EventsOff } from '../wailsjs/runtime/runtime';
 
 interface NavItem {
   id: string;
-  labelKey: 'nav.instances' | 'nav.play' | 'nav.versions' | 'nav.profile' | 'nav.settings';
+  labelKey: 'nav.warfare' | 'nav.instances' | 'nav.play' | 'nav.versions' | 'nav.profile' | 'nav.settings';
   icon: AssetId;
 }
 
@@ -58,6 +59,7 @@ const navItems: NavItem[] = [
   { id: 'instances', labelKey: 'nav.instances', icon: 'icon-version' },
   { id: 'home', labelKey: 'nav.play', icon: 'icon-play' },
   { id: 'versions', labelKey: 'nav.versions', icon: 'icon-settings' },
+  { id: 'warfare', labelKey: 'nav.warfare', icon: 'icon-play' },
   { id: 'profile', labelKey: 'nav.profile', icon: 'mode-avatar' },
   { id: 'settings', labelKey: 'nav.settings', icon: 'icon-settings' },
 ];
@@ -428,6 +430,8 @@ export default function App() {
     }
 
     switch (selectedView) {
+      case 'warfare':
+        return <Warfare />;
       case 'instances':
         return (
           <InstanceLibrary

@@ -2,9 +2,11 @@ package main
 
 import (
 	"HRPMLW/internal/database"
+	"HRPMLW/internal/games/rw"
 	"HRPMLW/internal/interop"
 	"HRPMLW/internal/repository"
 	"HRPMLW/internal/services"
+	"HRPMLW/internal/session"
 	"HRPMLW/internal/updater"
 	"context"
 	"errors"
@@ -26,7 +28,9 @@ import (
 // in a 0600 discovery file. It never serves the frontend and never carries
 // credentials.
 type App struct {
-	ctx context.Context
+	desktop *session.Client
+	warfare rw.Workspace
+	ctx     context.Context
 
 	authService      *services.AuthService
 	microsoftService *services.MicrosoftService
@@ -78,6 +82,7 @@ type installCancel struct {
 // NewApp creates a new App application struct
 func NewApp() *App {
 	return &App{
+		desktop:          session.New(database.DataDir()),
 		authService:      services.NewAuthService(),
 		microsoftService: services.NewMicrosoftService(),
 		bmclService:      services.NewBMCLAPIService(),
@@ -108,6 +113,7 @@ func (a *App) startup(ctx context.Context) {
 		fmt.Printf("Failed to initialize database: %v\n", err)
 	}
 
+	go func() { _ = a.desktop.RetryRevocations(ctx) }()
 	a.startInterop()
 
 	// A deep link received before startup completed (argv of this process)

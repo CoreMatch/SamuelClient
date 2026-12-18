@@ -17,6 +17,7 @@ const en = {
   'error.taskBusy': 'Another download is already running for this target. Wait for it or cancel it first.',
 
   // Navigation
+  'nav.warfare': 'Rusted Warfare',
   'nav.instances': 'Instances',
   'nav.play': 'Play',
   'nav.versions': 'Versions',
@@ -535,6 +536,7 @@ const zh: Record<I18nKey, string> = {
   'error.taskBusy': '该目标已有下载任务在进行中，请等它结束或先取消。',
 
   // Navigation
+  'nav.warfare': '铁锈战争',
   'nav.instances': '实例库',
   'nav.play': '开始游戏',
   'nav.versions': '版本',
