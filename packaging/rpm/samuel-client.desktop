@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Samuel Client
-Comment=Minecraft launcher for the MatchCore ecosystem
+Comment=Minecraft and Rusted Warfare launcher for the MatchCore ecosystem
 Exec=samuel-client %u
 Icon=samuel-client
 Terminal=false

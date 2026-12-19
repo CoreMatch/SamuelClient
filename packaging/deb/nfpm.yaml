@@ -5,7 +5,7 @@ version: ${PACKAGE_VERSION}
 release: ${PACKAGE_RELEASE}
 section: games
 maintainer: Samuel <me@samuelcheston.com>
-description: Minecraft launcher for the MatchCore ecosystem
+description: Minecraft and Rusted Warfare launcher for the MatchCore ecosystem
 homepage: https://github.com/CoreMatch/SamuelClient
 license: AGPL-3.0-only
 depends:
