@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"HRPMLW/internal/database"
 )
@@ -32,7 +33,14 @@ func EnsureAuthlibInjectorJar() (string, error) {
 //go:embed assets/realms-privacy.jar
 var privacyAgent []byte
 
+var agentInstallMu sync.Mutex
+
 func materializeAgent(name string, jar []byte) (string, error) {
+	// Give concurrent launches a single writer. Windows may refuse to
+	// replace the destination as soon as another Java process opens it.
+	agentInstallMu.Lock()
+	defer agentInstallMu.Unlock()
+
 	dir := filepath.Dir(database.DefaultConfig().Path)
 	dest := filepath.Join(dir, name)
 
