@@ -76,4 +76,42 @@ func TestPeerPair(t *testing.T) {
 	if err = server.Wait(); err != nil {
 		t.Fatal(err)
 	}
+
+	for _, op := range []string{rejected, handoff} {
+		t.Run(op, func(t *testing.T) {
+			marker := filepath.Join(dir, op+".ready")
+			run := func(original *exec.Cmd) *exec.Cmd {
+				cmd := exec.Command(original.Path, "-test.run", "^TestSignedDisconnect$", "-test.timeout", "12s")
+				cmd.Env = append(original.Env, "HA_PENDING_OP="+op, "HA_START_MARKER="+marker)
+				cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+				return cmd
+			}
+			host := run(server)
+			if err := host.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if host.ProcessState == nil {
+					host.Process.Kill()
+					host.Wait()
+				}
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("launcher failed to start")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err := run(client).Run(); err != nil {
+				t.Fatal(err)
+			}
+			if exit, ok := host.Wait().(*exec.ExitError); !ok || exit.ExitCode() != 42 {
+				t.Fatal("launcher did not exit in operation")
+			}
+		})
+	}
 }

@@ -58,3 +58,60 @@ func TestSignedTransport(t *testing.T) {
 	}
 	c.Write(buf[:])
 }
+
+// Terminate without shutdown so a successful disconnect requires kernel EOF.
+type dyingHost struct{ *fakeHost }
+
+func (h dyingHost) Acquire(ctx context.Context, owner, lease string) (Grant, error) {
+	if h.calls.Load() != 0 {
+		os.Exit(42)
+	}
+	return h.fakeHost.Acquire(ctx, owner, lease)
+}
+func (dyingHost) Handoff(context.Context, string, []byte) (string, error) {
+	os.Exit(42)
+	return "", ErrAssignment
+}
+
+func TestSignedDisconnect(t *testing.T) {
+	if Channel != "development" || os.Getenv("HA_TEST_PEER") == "" {
+		t.Skip("requires signed pair")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	if os.Getenv("HA_TEST_PEER") == Launcher {
+		server, err := Start(dyingHost{&fakeHost{closed: make(chan struct{})}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Shutdown()
+		if err := os.WriteFile(os.Getenv("HA_START_MARKER"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		<-ctx.Done()
+		t.Fatal("no in-flight operation")
+	}
+	c, err := Dial(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for range 2 {
+		g, err := c.Acquire(ctx)
+		if err != nil || g.Subject != "owner" || g.Token != "token" {
+			t.Fatal("cache", err)
+		}
+	}
+	start := time.Now()
+	if os.Getenv("HA_PENDING_OP") == handoff {
+		err = c.Handoff(ctx, "id", []byte("{}"))
+	} else {
+		_, err = c.Reacquire(ctx)
+	}
+	if err != ErrMissing || c.Context().Err() == nil || time.Since(start) > 2*time.Second {
+		t.Fatal("failed to disconnect on EOF", err)
+	}
+	if _, err = c.Acquire(ctx); err == nil {
+		t.Fatal("stale grant")
+	}
+}
