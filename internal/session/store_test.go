@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -163,5 +164,49 @@ func TestFailedLogoutRemainsBlockedUntilCleanup(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(c.store.DataDir, "auth", "session.json"))
 	if err != nil || strings.Contains(string(data), "first") || !strings.Contains(string(data), "family") {
 		t.Fatal("offline logout must retain only the revoke handle")
+	}
+}
+
+func TestProcessDeathDuringRotation(t *testing.T) {
+	if dir := os.Getenv("SC_ROTATION_TEST_DIR"); dir != "" {
+		s := New(dir).store
+		err := s.Rotate("1", func(old Account) (Account, error) {
+			if os.Getenv("SC_ROTATION_PHASE") == "before" {
+				os.Exit(42)
+			}
+			old.Generation = "2"
+			old.RefreshToken = "next"
+			return old, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(42)
+	}
+	for _, phase := range []string{"before", "after"} {
+		t.Run(phase, func(t *testing.T) {
+			dir := t.TempDir()
+			s := New(dir).store
+			if err := s.Login(Account{"owner", "first", time.Now().Add(time.Hour), "family", "1"}); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestProcessDeathDuringRotation$")
+			cmd.Env = append(os.Environ(), "SC_ROTATION_TEST_DIR="+dir, "SC_ROTATION_PHASE="+phase)
+			out, err := cmd.CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 42 {
+				t.Fatalf("child: %v %s", err, out)
+			}
+			current, err := s.Current()
+			if phase == "before" {
+				if err != ErrLoginRequired {
+					t.Fatal("retired token survived crash")
+				}
+				if handles, err := s.Pending(); err != nil || len(handles) != 1 || handles[0] != "family" {
+					t.Fatal("missing revocation")
+				}
+			} else if err != nil || current.RefreshToken != "next" {
+				t.Fatal("lost replacement")
+			}
+		})
 	}
 }

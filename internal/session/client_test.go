@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -88,5 +89,76 @@ func TestBrowserRestoreAndLogout(t *testing.T) {
 	}
 	if _, err = client.Subject(); err != ErrLoginRequired {
 		t.Fatal("old session active")
+	}
+}
+
+func TestSharedRefreshAndOfflineLogout(t *testing.T) {
+	var rotations, revocations atomic.Int32
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var fields map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+			t.Error(err)
+			return
+		}
+		switch {
+		case fields["grant_type"] == "refresh_token" && fields["refresh_token"] == "first":
+			rotations.Add(1)
+			fmt.Fprintf(w, `{"success":true,"data":{"access_token":"parent","expires_in":600,"subject":"owner","refresh_token":"next","refresh_until":%q,"revoke_handle":"family"}}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		case fields["subject_token"] == "parent":
+			if (fields["scope"] == "arena.play") != (fields["lease_id"] == "lease") {
+				t.Error("lease mismatch")
+			}
+			fmt.Fprintf(w, `{"success":true,"data":{"access_token":%q,"expires_in":299}}`, fields["scope"])
+		case fields["action"] == "revoke" && fields["revoke_handle"] == "family":
+			revocations.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer core.Close()
+	dir := t.TempDir()
+	newClient := func() *Client { c := New(dir); c.store.Issuer = core.URL; return c }
+	c := newClient()
+	if err := c.store.Login(Account{"owner", "first", time.Now().Add(time.Hour), "family", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	done := make(chan struct{})
+	for _, target := range []struct{ resource, scope, lease string }{
+		{"https://arena.mcnb.dev", "arena.play", "lease"},
+		{"https://gyllir.mcnb.dev", "rw.launch", ""},
+		{"https://yggdrasil.mcnb.dev", "minecraft.profiles", ""},
+	} {
+		go func() {
+			<-start
+			grant, err := c.Exchange(t.Context(), "owner", target.resource, target.scope, target.lease)
+			if err != nil || grant.Access != target.scope {
+				t.Errorf("%s exchange failed: %v", target.scope, err)
+			}
+			done <- struct{}{}
+		}()
+	}
+	close(start)
+	for range 3 {
+		<-done
+	}
+	if rotations.Load() != 1 {
+		t.Fatal("expected one refresh")
+	}
+	offline, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.Logout(offline); err != errRemote {
+		t.Fatal(err)
+	}
+	restarted := newClient()
+	if _, err := restarted.Subject(); err != ErrLoginRequired {
+		t.Fatal("session restored after logout")
+	}
+	if err := restarted.RetryRevocations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := restarted.store.Pending(); err != nil || len(pending) != 0 || revocations.Load() != 1 {
+		t.Fatal("revocation not drained")
 	}
 }
