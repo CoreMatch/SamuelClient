@@ -146,6 +146,40 @@ func TestGetVersionJARErrors(t *testing.T) {
 // report (size, size), i.e. 100%, so the bar pinned at 100% after the first
 // library and never moved for the rest of the install. Progress must instead
 // accumulate toward a shared stage total, reaching it only on the last file.
+func TestDownloadLibrariesSkipsClassifierOnlyArtifacts(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path == "/maven/com/example/a/1.0/a-1.0.jar" {
+			io.WriteString(w, "xx")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	libs := []BMCLLibrary{
+		{
+			Name: "net.java.jinput:jinput-platform:2.0.5",
+			Downloads: BMCLLibraryDownloads{Classifiers: map[string]BMCLArtifact{
+				"natives-linux": {Path: "net/java/jinput/jinput-platform/2.0.5/jinput-platform-2.0.5-natives-linux.jar", URL: "https://libraries.minecraft.net/net/java/jinput/jinput-platform/2.0.5/jinput-platform-2.0.5-natives-linux.jar"},
+			}},
+		},
+		{
+			Name:      "com.example:a:1.0",
+			Downloads: BMCLLibraryDownloads{Artifact: BMCLArtifact{Path: "com/example/a/1.0/a-1.0.jar", URL: "https://libraries.minecraft.net/com/example/a/1.0/a-1.0.jar", Size: 2}},
+		},
+	}
+
+	result := NewBMCLAPIServiceWithBaseURL(srv.URL).DownloadLibraries(context.Background(), libs, t.TempDir(), nil)
+	if !result.Success {
+		t.Fatalf("DownloadLibraries failed on classifier-only recipe: %s", result.Error)
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want only the base artifact request", requests)
+	}
+}
+
 func TestDownloadLibrariesProgressIsCumulative(t *testing.T) {
 	sizes := map[string]int{
 		"/maven/com/example/a/1.0/a-1.0.jar": 2,

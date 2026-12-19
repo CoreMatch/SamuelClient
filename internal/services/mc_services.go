@@ -678,7 +678,7 @@ func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCL
 	// that ends on cache hits must still reach its byte total.
 	var total int64
 	for _, lib := range libraries {
-		if shouldDownloadLibrary(lib) && len(strings.Split(lib.Name, ":")) == 3 {
+		if shouldDownloadLibrary(lib) && len(strings.Split(lib.Name, ":")) == 3 && lib.Downloads.Artifact.URL != "" {
 			total += lib.Downloads.Artifact.Size
 		}
 	}
@@ -695,6 +695,11 @@ func (b *BMCLAPIService) downloadLibraries(ctx context.Context, libraries []BMCL
 		}
 
 		artifact := lib.Downloads.Artifact
+		if artifact.URL == "" {
+			// Classifier-only recipes such as jinput-platform ship no base
+			// JAR; DownloadNatives handles their platform archive separately.
+			continue
+		}
 
 		parts := strings.Split(lib.Name, ":")
 		if len(parts) != 3 {
