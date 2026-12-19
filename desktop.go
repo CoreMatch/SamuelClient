@@ -5,6 +5,7 @@ import (
 	"HRPMLW/internal/games/rw"
 	"HRPMLW/internal/repository"
 	"HRPMLW/internal/session"
+	"context"
 	"errors"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -71,23 +72,42 @@ type MinecraftChoices struct {
 func minecraftKey(owner string) string {
 	return "minecraft.profile." + minecraft.Resource + "." + owner
 }
-func (a *App) MinecraftProfiles(owner string) (MinecraftChoices, error) {
-	profiles, err := minecraft.Profiles(a.ctx, a.desktop, owner)
+func chooseMinecraftProfile(profiles []minecraft.Profile, saved string) string {
+	if saved != "" {
+		for _, p := range profiles {
+			if p.ID == saved {
+				return p.ID
+			}
+		}
+		// A remembered profile that disappeared must open the picker rather
+		// than silently selecting a different identity.
+		return ""
+	}
+	for _, p := range profiles {
+		if p.Default {
+			return p.ID
+		}
+	}
+	if len(profiles) == 1 {
+		return profiles[0].ID
+	}
+	return ""
+}
+
+func (a *App) minecraftChoices(ctx context.Context, owner string) (MinecraftChoices, error) {
+	profiles, err := minecraft.Profiles(ctx, a.desktop, owner)
 	if err != nil {
 		return MinecraftChoices{}, err
 	}
-	result := MinecraftChoices{Profiles: profiles}
-	setting, _ := repository.NewSettingRepository().Get(minecraftKey(owner))
-	for _, p := range profiles {
-		if setting != nil && p.ID == setting.Value {
-			result.Selected = p.ID
-			break
-		}
-		if p.Default || len(profiles) == 1 {
-			result.Selected = p.ID
-		}
+	saved := ""
+	if setting, _ := repository.NewSettingRepository().Get(minecraftKey(owner)); setting != nil {
+		saved = setting.Value
 	}
-	return result, nil
+	return MinecraftChoices{Profiles: profiles, Selected: chooseMinecraftProfile(profiles, saved)}, nil
+}
+
+func (a *App) MinecraftProfiles(owner string) (MinecraftChoices, error) {
+	return a.minecraftChoices(a.ctx, owner)
 }
 func (a *App) SelectMinecraftProfile(owner, id string) (minecraft.Profile, error) {
 	choices, err := a.MinecraftProfiles(owner)

@@ -36,6 +36,35 @@ func (h arenaHost) Renew(ctx context.Context, owner, lease string) error {
 func (h arenaHost) Close(ctx context.Context, owner, lease string) {
 	_, _ = h.app.desktop.Lease(ctx, owner, "close", lease)
 }
+func (h arenaHost) MinecraftProfile(ctx context.Context, owner string) (ipc.Profile, error) {
+	if h.app.signingOut.Load() {
+		return ipc.Profile{}, ipc.ErrMissing
+	}
+	subject, err := h.app.desktop.Subject()
+	if err != nil {
+		if errors.Is(err, session.ErrLoginRequired) {
+			return ipc.Profile{}, ipc.ErrMissing
+		}
+		return ipc.Profile{}, ipc.ErrStorage
+	}
+	if subject != owner {
+		return ipc.Profile{}, ipc.ErrMissing
+	}
+	choices, err := h.app.minecraftChoices(ctx, owner)
+	if err != nil {
+		if errors.Is(err, session.ErrLoginRequired) {
+			return ipc.Profile{}, ipc.ErrMissing
+		}
+		return ipc.Profile{}, ipc.ErrProfileUnavailable
+	}
+	for _, p := range choices.Profiles {
+		if p.ID == choices.Selected {
+			return ipc.Profile{ID: p.ID, Name: p.Name}, nil
+		}
+	}
+	return ipc.Profile{}, ipc.ErrProfile
+}
+
 func (h arenaHost) Acquire(ctx context.Context, owner, lease string) (ipc.Grant, error) {
 	grant, err := h.app.desktop.Exchange(ctx, owner, "https://arena.mcnb.dev", "arena.play", lease)
 	if err != nil {

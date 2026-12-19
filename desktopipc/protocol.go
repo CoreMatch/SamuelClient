@@ -22,15 +22,24 @@ const hello = "hello"
 const acquire = "arena.acquire"
 const rejected = "arena.expired"
 const handoff = "minecraft.handoff"
+const minecraftProfile = "minecraft.profile"
 const disconnect = "disconnect"
 
 var ErrAssignment = errors.New("对局信息已失效，请重新进入对局")
+var ErrProfile = errors.New("请先在 SamuelClient 中选择 Minecraft 角色")
+var ErrProfileUnavailable = errors.New("无法读取 SamuelClient 的 Minecraft 角色，请检查后重试")
 var ErrProtocol = errors.New("本机连接异常，请更新两个客户端后重试")
 
 type Grant struct {
 	Token   string    `json:"token"`
 	Expires time.Time `json:"expires"`
 	Subject string    `json:"subject"`
+}
+
+// Profile is the non-secret Minecraft profile selected in SamuelClient.
+type Profile struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 type frame struct {
 	Version    int             `json:"version"`
@@ -43,6 +52,7 @@ type frame struct {
 	Delivery   string          `json:"delivery,omitempty"`
 	Grant      *Grant          `json:"grant,omitempty"`
 	Failure    string          `json:"error,omitempty"`
+	Profile    *Profile        `json:"profile,omitempty"`
 }
 
 // Both peers emit the same canonical struct. Byte comparison also rejects
@@ -97,6 +107,7 @@ type Host interface {
 	Renew(context.Context, string, string) error
 	Close(context.Context, string, string)
 	Acquire(context.Context, string, string) (Grant, error)
+	MinecraftProfile(context.Context, string) (Profile, error)
 	Handoff(context.Context, string, []byte) (string, error)
 }
 
@@ -263,6 +274,18 @@ func (s *Server) serve(c net.Conn) {
 					}
 				}
 				f.Grant = &cached
+			case minecraftProfile:
+				profile, profileErr := s.host.MinecraftProfile(ctx, subject)
+				switch {
+				case profileErr == nil:
+					f.Profile = &profile
+				case errors.Is(profileErr, ErrProfile):
+					f.Failure = "profile"
+				case errors.Is(profileErr, ErrProfileUnavailable):
+					f.Failure = "profile_unavailable"
+				default:
+					return
+				}
 			case handoff:
 				if cached.Token == "" || !cached.Expires.After(time.Now()) {
 					return
@@ -283,11 +306,11 @@ func (s *Server) serve(c net.Conn) {
 	}
 }
 func request(f frame) bool {
-	if f.Failure != "" || f.Grant != nil || f.Delivery != "" || f.Subject != "" {
+	if f.Failure != "" || f.Grant != nil || f.Delivery != "" || f.Subject != "" || f.Profile != nil {
 		return false
 	}
 	switch f.Operation {
-	case hello, acquire, rejected, disconnect:
+	case hello, acquire, rejected, minecraftProfile, disconnect:
 		return f.Assignment == nil
 	case handoff:
 		return len(f.Assignment) > 0
@@ -351,7 +374,8 @@ func (c *Client) receive() {
 	defer c.Close()
 	for {
 		f, err := read(c.conn)
-		if err != nil || !c.pending.CompareAndSwap(f.ID, 0) || f.Session != c.hello.Session || f.Generation != c.hello.Generation || f.Assignment != nil || f.Subject != "" {
+		if err != nil || !c.pending.CompareAndSwap(f.ID, 0) || f.Session != c.hello.Session || f.Generation != c.hello.Generation || f.Assignment != nil || f.Subject != "" ||
+			(f.Profile != nil && f.Operation != minecraftProfile) {
 			return
 		}
 		select {
@@ -406,6 +430,31 @@ func (c *Client) issue(ctx context.Context, op string) (Grant, error) {
 	}
 	return *f.Grant, nil
 }
+func (c *Client) MinecraftProfile(ctx context.Context) (Profile, error) {
+	f, err := c.call(ctx, minecraftProfile, nil)
+	if err != nil {
+		return Profile{}, err
+	}
+	if f.Profile == nil && f.Grant == nil && f.Assignment == nil && f.Delivery == "" {
+		if f.Failure == "profile" {
+			return Profile{}, ErrProfile
+		}
+		if f.Failure == "profile_unavailable" {
+			return Profile{}, ErrProfileUnavailable
+		}
+	}
+	if f.Failure != "" || f.Profile == nil || f.Grant != nil || f.Assignment != nil || f.Delivery != "" {
+		c.Close()
+		return Profile{}, ErrProtocol
+	}
+	raw, decodeErr := hex.DecodeString(f.Profile.ID)
+	if decodeErr != nil || len(raw) != 16 || f.Profile.Name == "" {
+		c.Close()
+		return Profile{}, ErrProtocol
+	}
+	return *f.Profile, nil
+}
+
 func (c *Client) Handoff(ctx context.Context, id string, body []byte) error {
 	f, err := c.call(ctx, handoff, body)
 	if err != nil {
