@@ -61,7 +61,7 @@ Product decisions recorded with the owner (2026-11-15):
 
 ## Evidence
 
-- Bundling + extraction: `internal/services/authlib_jar.go:17 fp=0fcbee8e`
+- Bundling + extraction: `internal/services/authlib_jar.go:18 fp=0fcbee8e`
   (`go:embed`), `:22` (`AuthlibInjectorVersion`), `:28`
   (`EnsureAuthlibInjectorJar`); data directory from
   `internal/database/database.go:58 @ 4034594` (`DefaultConfig`, portable data dir
