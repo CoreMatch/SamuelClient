@@ -3,10 +3,14 @@ package main
 import (
 	"HRPMLW/internal/games/minecraft"
 	"HRPMLW/internal/games/rw"
+	"HRPMLW/internal/models"
 	"HRPMLW/internal/repository"
 	"HRPMLW/internal/session"
 	"context"
 	"errors"
+	"strings"
+	"time"
+
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -19,17 +23,47 @@ func (a *App) DesktopAccount() (string, error) {
 }
 
 func (a *App) DesktopLogin() (string, error) {
-	return a.desktop.Login(a.ctx, func(url string) { runtime.BrowserOpenURL(a.ctx, url) })
+	a.profileMu.Lock()
+	a.sessionEpoch.Add(1)
+	a.profileMu.Unlock()
+	owner, err := a.desktop.Login(a.ctx, func(url string) { runtime.BrowserOpenURL(a.ctx, url) })
+	if err == nil {
+		a.publishGameSnapshot()
+	}
+	return owner, err
 }
 
 func (a *App) DesktopLogout() error {
 	a.signingOut.Store(true)
 	defer a.signingOut.Store(false)
+	owner, _ := a.desktop.ActiveLogin()
+	a.profileMu.Lock()
+	a.sessionEpoch.Add(1)
+	if a.accountCancel != nil {
+		a.accountCancel()
+	}
+	a.accountCtx, a.accountCancel = context.WithCancel(context.Background())
+	a.opMu.Lock()
+	for id, cancel := range a.launchCancels {
+		cancel()
+		delete(a.launchCancels, id)
+	}
+	a.opMu.Unlock()
 	if a.arena != nil {
 		a.arena.Invalidate()
 	}
 	a.warfare.Cancel()
-	return a.desktop.Logout(a.ctx)
+	if owner.Subject != "" {
+		// Eligibility is bound to the active record, which logout retires
+		// durably; also remove the snapshot files and selections.
+		_ = a.snapshotStore.InvalidateOwner(a.desktop.Issuer(), owner.Subject)
+		_ = repository.NewSettingRepository().Delete(minecraftKey(owner.Subject))
+		_ = repository.NewSettingRepository().Delete("rw.gyllir.mcnb.dev.profile." + owner.Subject)
+	}
+	a.profileMu.Unlock()
+	err := a.desktop.Logout(a.ctx)
+	a.publishGameSnapshot()
+	return err
 }
 
 func (a *App) WarfareState() rw.State {
@@ -39,13 +73,21 @@ func (a *App) WarfareState() rw.State {
 
 func (a *App) ChooseWarfareDirectory(automatic bool) error {
 	if automatic {
-		return a.warfare.Choose("")
+		if err := a.warfare.Choose(""); err != nil {
+			return err
+		}
+		a.publishGameSnapshot()
+		return nil
 	}
 	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Rusted Warfare"})
 	if err != nil || dir == "" {
 		return err
 	}
-	return a.warfare.Choose(dir)
+	if err := a.warfare.Choose(dir); err != nil {
+		return err
+	}
+	a.publishGameSnapshot()
+	return nil
 }
 
 func (a *App) WarfareProfiles(subject string) ([]rw.Profile, error) {
@@ -53,15 +95,41 @@ func (a *App) WarfareProfiles(subject string) ([]rw.Profile, error) {
 }
 
 func (a *App) SelectWarfareProfile(subject, id string) error {
-	return a.warfare.SelectProfile(a.ctx, a.desktop, subject, id)
+	a.profileMu.Lock()
+	defer a.profileMu.Unlock()
+	if err := a.warfare.SelectProfile(a.ctx, a.desktop, subject, id); err != nil {
+		return err
+	}
+	a.sessionEpoch.Add(1)
+	a.publishGameSnapshot()
+	return nil
 }
 
 func (a *App) SaveWarfareProfile(subject, id, name string) (string, error) {
-	return rw.SaveProfile(a.ctx, a.desktop, subject, id, name)
+	saved, err := rw.SaveProfile(a.ctx, a.desktop, subject, id, name)
+	if err == nil {
+		a.publishGameSnapshot()
+	}
+	return saved, err
 }
 
-func (a *App) LaunchWarfare(subject, mode, id string) error {
-	return a.warfare.Launch(a.ctx, a.desktop, subject, mode, id)
+// LaunchWarfare starts the single Armorial/Gyllir RW launch path. The old
+// Original/stock mode parameter is gone so legacy callers cannot request it.
+func (a *App) LaunchWarfare(subject, id string) error {
+	a.profileMu.Lock()
+	accountCtx := a.accountCtx
+	a.profileMu.Unlock()
+	active, err := a.desktop.ActiveLogin()
+	if err != nil || active.Subject != subject {
+		return session.ErrLoginRequired
+	}
+	ctx := accountCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	err = a.warfare.Launch(ctx, a.desktop, subject, id)
+	a.publishGameSnapshot()
+	return err
 }
 
 type MinecraftChoices struct {
@@ -72,6 +140,7 @@ type MinecraftChoices struct {
 func minecraftKey(owner string) string {
 	return "minecraft.profile." + minecraft.Resource + "." + owner
 }
+
 func chooseMinecraftProfile(profiles []minecraft.Profile, saved string) string {
 	if saved != "" {
 		for _, p := range profiles {
@@ -107,21 +176,87 @@ func (a *App) minecraftChoices(ctx context.Context, owner string) (MinecraftChoi
 }
 
 func (a *App) MinecraftProfiles(owner string) (MinecraftChoices, error) {
-	return a.minecraftChoices(a.ctx, owner)
-}
-func (a *App) SelectMinecraftProfile(owner, id string) (minecraft.Profile, error) {
-	choices, err := a.MinecraftProfiles(owner)
+	choices, err := a.minecraftChoices(a.ctx, owner)
 	if err != nil {
+		return choices, err
+	}
+	// A remembered profile that is no longer active stops being selectable,
+	// and its offline snapshot is removed once known.
+	if setting, _ := repository.NewSettingRepository().Get(minecraftKey(owner)); setting != nil && setting.Value != "" && choices.Selected == "" {
+		a.deleteMinecraftSnapshot(owner, setting.Value)
+	}
+	return choices, nil
+}
+
+func (a *App) SelectMinecraftProfile(owner, id string) (minecraft.Profile, error) {
+	a.profileMu.Lock()
+	choices, err := a.minecraftChoices(a.ctx, owner)
+	if err != nil {
+		a.profileMu.Unlock()
 		return minecraft.Profile{}, err
 	}
-	for _, p := range choices.Profiles {
-		if p.ID == id {
-			return p, repository.NewSettingRepository().Set(minecraftKey(owner), id, "string", "Minecraft profile")
+	var selected *minecraft.Profile
+	for i := range choices.Profiles {
+		if choices.Profiles[i].ID == id {
+			selected = &choices.Profiles[i]
+			break
 		}
 	}
-	return minecraft.Profile{}, errors.New("请重新选择 Minecraft 角色")
+	if selected == nil {
+		a.profileMu.Unlock()
+		return minecraft.Profile{}, errors.New("请重新选择 Minecraft 角色")
+	}
+	if err = repository.NewSettingRepository().Set(minecraftKey(owner), id, "string", "Minecraft profile"); err != nil {
+		a.profileMu.Unlock()
+		return minecraft.Profile{}, err
+	}
+	a.sessionEpoch.Add(1)
+	a.profileMu.Unlock()
+	captureCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	_ = a.captureMinecraftSnapshot(captureCtx, owner, id)
+	cancel()
+	a.publishGameSnapshot()
+	return *selected, nil
 }
-func (a *App) OfflineMinecraftID(name string) (string, error) { return minecraft.OfflineID(name) }
+
+// ==================== Independent Microsoft identity ====================
+
+func (a *App) MicrosoftAccount() *models.ApiResponse {
+	if acc := a.microsoftAccount(); acc != nil {
+		return &models.ApiResponse{Success: true, Data: acc}
+	}
+	return &models.ApiResponse{Success: true, Data: nil}
+}
+
+func (a *App) MicrosoftSignOut() *models.ApiResponse {
+	if acc := a.microsoftAccount(); acc != nil && a.tokenStore != nil {
+		_ = a.tokenStore.Delete(acc.ID)
+	}
+	a.clearMicrosoftAccount()
+	a.publishGameSnapshot()
+	return &models.ApiResponse{Success: true}
+}
+
+// AdoptMicrosoftAccount migrates display metadata from a pre-upgrade local
+// record. The token entry itself must already exist and match the profile.
+func (a *App) AdoptMicrosoftAccount(id, uuid, username string) *models.ApiResponse {
+	if !strings.HasPrefix(id, "ms-") || uuid == "" || username == "" || a.tokenStore == nil {
+		return &models.ApiResponse{Success: false, Error: "invalid Microsoft record"}
+	}
+	pair, err := a.tokenStore.Get(id)
+	if err != nil || normalizeProfileID(pair.Profile) != normalizeProfileID(uuid) {
+		return &models.ApiResponse{Success: false, Error: "Microsoft session not found"}
+	}
+	pair.Username = username
+	if err = a.tokenStore.Set(id, pair); err != nil {
+		return &models.ApiResponse{Success: false, Error: err.Error()}
+	}
+	if err = a.saveMicrosoftAccount(MicrosoftAccount{ID: id, UUID: uuid, Username: username}); err != nil {
+		return &models.ApiResponse{Success: false, Error: err.Error()}
+	}
+	a.publishGameSnapshot()
+	return &models.ApiResponse{Success: true}
+}
 
 func (a *App) RemoveLegacyMinecraftSessions(ids []string) error {
 	return a.tokenStore.RemoveLegacy(ids)

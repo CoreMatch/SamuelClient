@@ -14,6 +14,7 @@ import (
 // account control — ADR-0007 §5); HRPAuth-only accounts leave it empty.
 type TokenPair struct {
 	Profile         string `json:"profile,omitempty"`
+	Username        string `json:"username,omitempty"`
 	AccessToken     string `json:"accessToken"`
 	ClientToken     string `json:"clientToken"`
 	MSARefreshToken string `json:"msaRefreshToken,omitempty"`

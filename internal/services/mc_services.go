@@ -1554,6 +1554,62 @@ type LauncherService struct {
 	diagRecords map[string]LaunchDiagnostics
 	diagOrder   []string
 	diagSink    func(LaunchDiagnostics)
+
+	// Running Minecraft processes observed by the host, keyed by launch id.
+	// Guarded by runMu; the hook notifies the host snapshot publisher.
+	runMu   sync.Mutex
+	runs    map[string]RunInfo
+	runHook func()
+}
+
+// RunInfo identifies one running Minecraft process.
+type RunInfo struct {
+	LaunchID  string    `json:"launch_id"`
+	VersionID string    `json:"version_id"`
+	GameDir   string    `json:"game_dir"`
+	PID       int       `json:"pid"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// SetRunHook registers the callback invoked when a process starts or exits.
+func (l *LauncherService) SetRunHook(fn func()) {
+	l.runMu.Lock()
+	l.runHook = fn
+	l.runMu.Unlock()
+}
+
+// RunningRuns returns a copy of the currently running Minecraft processes.
+func (l *LauncherService) RunningRuns() []RunInfo {
+	l.runMu.Lock()
+	defer l.runMu.Unlock()
+	out := make([]RunInfo, 0, len(l.runs))
+	for _, run := range l.runs {
+		out = append(out, run)
+	}
+	return out
+}
+
+func (l *LauncherService) registerRun(run RunInfo) {
+	l.runMu.Lock()
+	if l.runs == nil {
+		l.runs = map[string]RunInfo{}
+	}
+	l.runs[run.LaunchID] = run
+	hook := l.runHook
+	l.runMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+func (l *LauncherService) finishRun(launchID string) {
+	l.runMu.Lock()
+	delete(l.runs, launchID)
+	hook := l.runHook
+	l.runMu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 // NewLauncherService creates a new LauncherService
@@ -1907,7 +1963,11 @@ func (l *LauncherService) BuildLaunchCommand(config models.LauncherConfig, versi
 			return nil, err
 		}
 		args = append(args, "-javaagent:"+privacy)
-		args = append(args, fmt.Sprintf("-javaagent:%s=%s", config.AuthlibJar, strings.TrimRight(HRPAuthBaseURL, "/")))
+		authlibServer := HRPAuthBaseURL
+		if config.AuthlibServerURL != "" {
+			authlibServer = config.AuthlibServerURL
+		}
+		args = append(args, fmt.Sprintf("-javaagent:%s=%s", config.AuthlibJar, strings.TrimRight(authlibServer, "/")))
 		// 配置预获取: -Dauthlibinjector.yggdrasil.prefetched=<Base64(meta JSON)>
 		// The metadata is fetched once via GetHRPAuthMeta and cached; passing
 		// it here lets authlib-injector avoid a network round-trip at game
@@ -2095,6 +2155,36 @@ func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherCo
 	// default to the agent bundled in the binary (ADR-0009) unless an
 	// explicit jar is configured. Extraction failure aborts the launch —
 	// without the agent the game could never join an online server.
+	// Offline snapshot launches start an ephemeral loopback Yggdrasil server
+	// that serves only the verified presentation data and random local
+	// tokens. It is closed when the process exits or the launch fails.
+	var offline *offlineYggdrasil
+	if config.OfflineSnapshot != nil {
+		if account == nil {
+			return fail(LaunchStagePreparing, errors.New("offline snapshot requires an account"))
+		}
+		var offlineErr error
+		offline, offlineErr = startOfflineYggdrasil(*config.OfflineSnapshot)
+		if offlineErr != nil {
+			return fail(LaunchStagePreparing, fmt.Errorf("offline snapshot: %w", offlineErr))
+		}
+		copied := *account
+		copied.Username = config.OfflineSnapshot.Name
+		copied.UUID = config.OfflineSnapshot.ProfileID
+		copied.AccessToken = offline.Token()
+		copied.ClientToken = offline.Client()
+		copied.AuthType = "hrpauth"
+		account = &copied
+		config.AuthlibServerURL = offline.URL()
+		config.AuthlibMetaJSON = offline.MetaJSON()
+		trace.Secrets = append(trace.Secrets, copied.AccessToken, copied.ClientToken)
+	}
+	defer func() {
+		if offline != nil {
+			offline.Close()
+		}
+	}()
+
 	if account != nil && IsHRPAuthAccount(account.AuthType) && config.AuthlibJar == "" {
 		jarPath, err := EnsureAuthlibInjectorJar()
 		if err != nil {
@@ -2183,6 +2273,12 @@ func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherCo
 		l.bedWarsGames[accountKey] = tracked
 		go l.watchBedWarsConnection(tracked)
 	}
+	l.registerRun(RunInfo{
+		LaunchID: trace.ID, VersionID: trace.VersionID, GameDir: gameDir,
+		PID: cmd.Process.Pid, StartedAt: time.Now(),
+	})
+	ownedOffline := offline
+	offline = nil
 
 	// Stream game output into the log file in the background. When a
 	// logCallback is supplied (ADR-0004 Wails binding path) each complete
@@ -2192,6 +2288,9 @@ func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherCo
 	// close.
 	go func() {
 		defer logFile.Close()
+		if ownedOffline != nil {
+			defer ownedOffline.Close()
+		}
 		stdoutDone := make(chan struct{})
 		go func() {
 			streamLines(logFile, stdout, "stdout", logCallback, trace.Secrets...)
@@ -2211,19 +2310,21 @@ func (l *LauncherService) launchGame(trace LaunchTrace, config models.LauncherCo
 			}
 			l.bedWarsMu.Unlock()
 		}
+		l.finishRun(trace.ID)
 		exit := classifyExit(waitErr)
 		fmt.Fprintf(logFile, "\n# Process exited (%s)\n", exit.text)
 		l.FinishLaunch(trace, waitErr)
 	}()
 
-	return &models.ApiResponse{
-		Success: true,
-		Data: map[string]interface{}{
-			"pid":       cmd.Process.Pid,
-			"log_path":  logPath,
-			"launch_id": trace.ID,
-		},
+	data := map[string]interface{}{
+		"pid":       cmd.Process.Pid,
+		"log_path":  logPath,
+		"launch_id": trace.ID,
 	}
+	if ownedOffline != nil {
+		data["offline_snapshot"] = true
+	}
+	return &models.ApiResponse{Success: true, Data: data}
 }
 
 // streamLines copies r into w and forwards each complete line to logCallback

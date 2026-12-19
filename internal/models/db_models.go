@@ -76,6 +76,26 @@ type LauncherConfig struct {
 	// that server via --server/--port (match handoff flow, INTEROP-SPEC §6).
 	JoinServer string `json:"join_server,omitempty"`
 	JoinPort   int    `json:"join_port,omitempty"`
+
+	// AuthlibServerURL overrides the Yggdrasil API root injected by the
+	// bundled authlib-injector. Empty uses the trusted HRPAuth endpoint; an
+	// offline snapshot launch supplies its ephemeral loopback server.
+	AuthlibServerURL string `json:"-"`
+	// OfflineSnapshot carries the verified presentation snapshot used only
+	// after a confirmed Armorial Core connection outage. Never persisted.
+	OfflineSnapshot *OfflineSnapshot `json:"-"`
+}
+
+// OfflineSnapshot is the verified presentation data for one Minecraft
+// profile during a confirmed Core outage. It carries no online credentials.
+type OfflineSnapshot struct {
+	ProfileID string
+	Name      string
+	Model     string
+	Skin      []byte
+	Cape      []byte
+	SkinHash  string
+	CapeHash  string
 }
 
 // JavaInstallation represents a Java installation

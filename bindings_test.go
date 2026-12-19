@@ -25,6 +25,7 @@ import (
 	"HRPMLW/internal/models"
 	"HRPMLW/internal/repository"
 	"HRPMLW/internal/services"
+	"HRPMLW/internal/session"
 )
 
 // TestMain initializes one temporary SQLite database for the whole test
@@ -281,12 +282,18 @@ func TestBindingValidationFailures(t *testing.T) {
 		{"InstallForgeLoader empty mc", func() *models.ApiResponse { return app.InstallForgeLoader("", "47.2.0", "") }, "mc version is required"},
 		{"InstallForgeLoader empty forge", func() *models.ApiResponse { return app.InstallForgeLoader("1.99", "", "") }, "forge version is required"},
 		{"LaunchGame empty request", func() *models.ApiResponse { return app.LaunchGame(LaunchGameRequest{}) }, "version_id is required"},
-		{"LaunchGame missing user", func() *models.ApiResponse {
+		{"LaunchGame missing provider", func() *models.ApiResponse {
 			return app.LaunchGame(LaunchGameRequest{VersionID: "1.99"})
-		}, "username and uuid are required"},
-		{"LaunchGame missing tokens", func() *models.ApiResponse {
-			return app.LaunchGame(LaunchGameRequest{VersionID: "1.99", Username: "u", UUID: "id"})
-		}, "access token and client token are required"},
+		}, "请选择 Armorial 或 Microsoft 在线身份"},
+		{"LaunchGame missing profile", func() *models.ApiResponse {
+			return app.LaunchGame(LaunchGameRequest{VersionID: "1.99", Provider: "armorial", Owner: "owner"})
+		}, "请选择 Minecraft 角色"},
+		{"LaunchGame missing armorial owner", func() *models.ApiResponse {
+			return app.LaunchGame(LaunchGameRequest{VersionID: "1.99", Provider: "armorial", ProfileID: "0123456789abcdef0123456789abcdef"})
+		}, "请先登录 Armorial"},
+		{"LaunchGame missing microsoft id", func() *models.ApiResponse {
+			return app.LaunchGame(LaunchGameRequest{VersionID: "1.99", Provider: "microsoft", ProfileID: "0123456789abcdef0123456789abcdef"})
+		}, "请先登录 Microsoft"},
 		{"AddJavaInstallation empty path", func() *models.ApiResponse { return app.AddJavaInstallation("", "") }, "path is required"},
 	}
 	for _, tc := range cases {
@@ -1013,13 +1020,13 @@ func TestGetInstalledVersionsLoaderInheritsParentJar(t *testing.T) {
 // process is spawned (INTEROP-SPEC §6); both failure paths are hermetic.
 func TestLaunchGameJoinTargetPreflight(t *testing.T) {
 	app := newTestApp()
+	app.desktop = session.New(t.TempDir())
 
 	base := LaunchGameRequest{
-		VersionID:   "1.99",
-		Username:    "u",
-		UUID:        "id",
-		accessToken: "at",
-		clientToken: "ct",
+		VersionID: "1.99",
+		Provider:  "armorial",
+		Owner:     "owner",
+		ProfileID: "0123456789abcdef0123456789abcdef",
 	}
 
 	// Invalid host grammar (argument-injection attempt) is rejected.
@@ -1051,11 +1058,9 @@ func TestLaunchGameDiagnosticsBinding(t *testing.T) {
 
 	result := app.LaunchGame(LaunchGameRequest{
 		VersionID:     "1.99-never-installed",
-		Username:      "u",
-		UUID:          "id",
-		accessToken:   "binding-token-9d1c",
-		clientToken:   "binding-client-4a7f",
-		AuthType:      "microsoft",
+		Provider:      "microsoft",
+		MicrosoftID:   "ms-never",
+		ProfileID:     "0123456789abcdef0123456789abcdef",
 		GameDir:       gameDir,
 		JavaPath:      filepath.Join(gameDir, "bin", "java"),
 		LoaderType:    "fabric",
@@ -1460,7 +1465,7 @@ func TestMicrosoftRotationStaysInGo(t *testing.T) {
 	pointHRPAuthAt(t, srv.URL)
 	app := newTestApp()
 	app.tokenStore = services.NewFileTokenStore(filepath.Join(t.TempDir(), "tokens.json"))
-	pair := services.TokenPair{AccessToken: "old", ClientToken: "client", MSARefreshToken: "long"}
+	pair := services.TokenPair{Profile: "p1", Username: "Steve", AccessToken: "old", ClientToken: "client", MSARefreshToken: "long"}
 	if err := app.tokenStore.Set("ms", pair); err != nil {
 		t.Fatal(err)
 	}
@@ -1472,8 +1477,8 @@ func TestMicrosoftRotationStaysInGo(t *testing.T) {
 		t.Fatal("incomplete rotation")
 	}
 	var req LaunchGameRequest
-	if err = json.Unmarshal([]byte(`{"access_token":"secret","client_token":"client"}`), &req); err != nil || req.accessToken != "" || req.clientToken != "" {
-		t.Fatal("launch must ignore WebView tokens")
+	if err = json.Unmarshal([]byte(`{"access_token":"secret","client_token":"client","auth_type":"offline"}`), &req); err != nil || req.Provider != "" {
+		t.Fatal("launch must ignore WebView tokens and legacy auth types")
 	}
 	if _, err = app.textureGrant("arbitrary"); err == nil {
 		t.Fatal("accepted bearer input")

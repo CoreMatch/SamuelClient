@@ -53,6 +53,8 @@ func fakeHRPAuth(t *testing.T) *httptest.Server {
 				"availableProfiles": [{"id": "p-smoke", "name": "SmokePlayer"}],
 				"selectedProfile": {"id": "p-smoke", "name": "SmokePlayer"}
 			}`)
+		case "/authserver/validate":
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -152,6 +154,14 @@ func TestSmokeLoginInstallLaunch(t *testing.T) {
 
 	app := newTestApp()
 	app.bmclService = services.NewBMCLAPIServiceWithBaseURL(bmclSrv.URL)
+	app.tokenStore = services.NewFileTokenStore(filepath.Join(t.TempDir(), "tokens.json"))
+	smokeProfile := "0123456789abcdef0123456789abcdef"
+	if err := app.tokenStore.Set("ms-smoke", services.TokenPair{
+		Profile: smokeProfile, Username: "SmokePlayer",
+		AccessToken: smokeAccess, ClientToken: smokeClient, MSARefreshToken: "msa-smoke",
+	}); err != nil {
+		t.Fatalf("store Microsoft session: %v", err)
+	}
 
 	// 1. Login against the fake HRPAuth endpoint.
 	login := app.HRPAuthLogin("smoke-user", "smoke-password", "")
@@ -177,17 +187,14 @@ func TestSmokeLoginInstallLaunch(t *testing.T) {
 		}
 	}
 
-	// 3. Launch with the fake java. The hrpauth auth type also exercises the
-	//    pre-launch metadata prefetch against fakeHRPAuth.
+	// 3. Launch with the fake java through the explicit Microsoft provider.
 	javaPath := fakeJava(t)
 	launch := app.LaunchGame(LaunchGameRequest{
 		VersionID:     smokeVersionID,
 		VersionType:   "release",
-		Username:      "SmokePlayer",
-		UUID:          "p-smoke",
-		accessToken:   smokeAccess,
-		clientToken:   smokeClient,
-		AuthType:      "hrpauth",
+		Provider:      "microsoft",
+		MicrosoftID:   "ms-smoke",
+		ProfileID:     smokeProfile,
 		GameDir:       gameDir,
 		JavaPath:      javaPath,
 		LoaderType:    "fabric",

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestOriginalDoesNotRequirePinnedBuild(t *testing.T) {
+func TestFindInstallationRejectsMissingLauncherAndUnpinnedBuild(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("RW Linux launcher")
 	}
@@ -21,7 +21,7 @@ func TestOriginalDoesNotRequirePinnedBuild(t *testing.T) {
 		t.Fatal("accepted a missing launcher")
 	}
 	script := filepath.Join(root, "rustedWarfareLinux.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\n[ \"$#\" -eq 0 ] && pwd\n"), 0755); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "game-lib.jar"), []byte("another build"), 0644); err != nil {
@@ -30,14 +30,6 @@ func TestOriginalDoesNotRequirePinnedBuild(t *testing.T) {
 	i, err := FindInstallation(root)
 	if err != nil {
 		t.Fatal(err)
-	}
-	cmd, err := i.OriginalCommand()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.Output()
-	if err != nil || strings.TrimSpace(string(out)) != root {
-		t.Fatalf("stock script did not run in the game directory: %q, %v", out, err)
 	}
 	for _, dir := range []string{"libs", "assets", "font", "res"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0755); err != nil {

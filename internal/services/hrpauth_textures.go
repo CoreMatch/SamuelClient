@@ -23,6 +23,97 @@ type textureAPIEnvelope struct {
 	Data    json.RawMessage `json:"data"`
 }
 
+// ProfileTextureBinding is one bound skin or cape reference.
+type ProfileTextureBinding struct {
+	URL  string `json:"url"`
+	Hash string `json:"hash"`
+}
+
+// ProfileTextureState is the authoritative texture state of one profile.
+type ProfileTextureState struct {
+	ID        string                           `json:"id"`
+	Name      string                           `json:"name"`
+	Model     string                           `json:"model"`
+	IsDefault bool                             `json:"is_default"`
+	Textures  map[string]ProfileTextureBinding `json:"textures"`
+}
+
+// FetchProfileTextures returns the typed profile texture state for a granted
+// Armorial desktop token.
+func (a *AuthService) FetchProfileTextures(accessToken string) ([]ProfileTextureState, error) {
+	if accessToken == "" {
+		return nil, fmt.Errorf("Yggdrasil access token is required")
+	}
+	baseURL := strings.TrimSuffix(HRPAuthBaseURL, "/")
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/texture/get", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("Yggdrasil API request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return nil, fmt.Errorf("read Yggdrasil API response: %w", err)
+	}
+	var envelope textureAPIEnvelope
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, fmt.Errorf("Yggdrasil API returned an invalid response (HTTP %d)", resp.StatusCode)
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || !envelope.Success {
+		message := envelope.Message
+		if message == "" {
+			message = envelope.Error
+		}
+		if message == "" {
+			message = fmt.Sprintf("Yggdrasil API request failed (HTTP %d)", resp.StatusCode)
+		}
+		return nil, fmt.Errorf("%s", message)
+	}
+	var data struct {
+		Profiles []ProfileTextureState `json:"profiles"`
+	}
+	if err := json.Unmarshal(envelope.Data, &data); err != nil {
+		return nil, fmt.Errorf("parse Yggdrasil API response: %w", err)
+	}
+	return data.Profiles, nil
+}
+
+// FetchTextureAsset downloads one bound texture through the Yggdrasil API.
+func (a *AuthService) FetchTextureAsset(hash string) ([]byte, error) {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if len(hash) != 64 {
+		return nil, fmt.Errorf("invalid texture hash")
+	}
+	if _, err := hex.DecodeString(hash); err != nil {
+		return nil, fmt.Errorf("invalid texture hash")
+	}
+	baseURL := strings.TrimSuffix(HRPAuthBaseURL, "/")
+	resp, err := a.client.Get(baseURL + "/textures/" + hash)
+	if err != nil {
+		return nil, fmt.Errorf("texture download failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("texture download failed (HTTP %d)", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024+1))
+	if err != nil {
+		return nil, fmt.Errorf("read texture: %w", err)
+	}
+	if len(data) == 0 || len(data) > 2*1024*1024 {
+		return nil, fmt.Errorf("invalid texture size")
+	}
+	if !bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
+		return nil, fmt.Errorf("texture is not a PNG image")
+	}
+	return data, nil
+}
+
 // GetHRPAuthTextures returns the authenticated account's current profile
 // texture bindings from the Yggdrasil business API.
 func (a *AuthService) GetHRPAuthTextures(yggdrasilAccessToken string) *models.ApiResponse {

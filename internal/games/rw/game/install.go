@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -44,15 +43,6 @@ func FindInstallation(dir string) (Installation, error) {
 		return Installation{}, err
 	}
 	return i, nil
-}
-
-func (i Installation) OriginalCommand() (*exec.Cmd, error) {
-	if err := i.requireFile("rustedWarfareLinux.sh", true); err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(filepath.Join(i.root, "rustedWarfareLinux.sh"))
-	cmd.Dir = i.root
-	return cmd, nil
 }
 
 // CheckOnlineRuntime verifies the version-pinned game and the bundled JVM.

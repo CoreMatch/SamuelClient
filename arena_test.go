@@ -32,11 +32,11 @@ func TestPinnedDelivery(t *testing.T) {
 	if _, err := host.Handoff(ctx, "owner", replay); err == nil {
 		t.Fatal("replayed nonce")
 	}
-	req := LaunchGameRequest{AuthType: "hrpauth", DesktopOwner: "other", UUID: p.Match.ProfileUUID, VersionID: p.Match.JoinTarget.GameVersion, HandoffID: handoffFixture().HandoffID, JoinServer: p.Match.JoinTarget.Host, JoinPort: p.Match.JoinTarget.Port}
+	req := LaunchGameRequest{Provider: "armorial", Owner: "other", ProfileID: p.Match.ProfileUUID, VersionID: p.Match.JoinTarget.GameVersion, HandoffID: handoffFixture().HandoffID, JoinServer: p.Match.JoinTarget.Host, JoinPort: p.Match.JoinTarget.Port}
 	if _, err := app.beginBedWarsLaunch(req); err == nil {
 		t.Fatal("wrong owner")
 	}
-	req.DesktopOwner = "owner"
+	req.Owner = "owner"
 	match, err := app.beginBedWarsLaunch(req)
 	if err != nil || match.SessionActive == nil || !match.SessionActive() {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestStandardPinnedDelivery(t *testing.T) {
 	if _, err := (arenaHost{app}).Handoff(ctx, "owner", data); err != nil {
 		t.Fatal(err)
 	}
-	req := LaunchGameRequest{AuthType: "hrpauth", DesktopOwner: "owner", HandoffID: p.HandoffID, JoinServer: p.Match.JoinTarget.Host, JoinPort: p.Match.JoinTarget.Port}
+	req := LaunchGameRequest{Provider: "armorial", Owner: "owner", HandoffID: p.HandoffID, JoinServer: p.Match.JoinTarget.Host, JoinPort: p.Match.JoinTarget.Port}
 	match, err := app.beginBedWarsLaunch(req)
 	if err != nil || match.GroupID != 0 || !match.SessionActive() {
 		t.Fatal(err)

@@ -2,7 +2,6 @@ package game
 
 import (
 	"errors"
-	"os"
 	"os/exec"
 )
 
@@ -28,16 +27,4 @@ func trackProcess(cmd *exec.Cmd) *GameProcess {
 		close(p.done)
 	}()
 	return p
-}
-
-func (i Installation) StartOriginal(lock *os.File) (*GameProcess, error) {
-	cmd, err := i.OriginalCommand()
-	if err != nil {
-		return nil, err
-	}
-	cmd.ExtraFiles = []*os.File{lock}
-	if err := cmd.Start(); err != nil {
-		return nil, errors.New("无法运行原版启动脚本，请检查目录权限。")
-	}
-	return trackProcess(cmd), nil
 }

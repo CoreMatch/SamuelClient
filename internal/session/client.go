@@ -4,15 +4,20 @@ import (
 	"HRPMLW/internal/devoverrides"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -27,10 +32,124 @@ type Client struct {
 	generation     string
 	cancelLogin    context.CancelFunc
 	attempt        string
+	rotateHook     func(issuer, subject, oldGeneration, newGeneration string)
+}
+
+// Reachability is the result of the bounded Core connectivity probe. Only
+// Unreachable permits an Armorial snapshot launch; every ambiguous outcome
+// stays Reachable so a rejection is never reinterpreted as an outage.
+type Reachability string
+
+const (
+	Reachable   Reachability = "reachable"
+	Unreachable Reachability = "unreachable"
+)
+
+// Issuer returns the trusted Core issuer this client authenticates against.
+func (c *Client) Issuer() string { return c.store.Issuer }
+
+// ActiveLogin returns the committed, active Armorial login record. A storage
+// error, pending cleanup, missing record or expired record never qualifies.
+func (c *Client) ActiveLogin() (Account, error) {
+	if c.cleanupPending.Load() {
+		return Account{}, errCleanup
+	}
+	a, err := c.store.Current()
+	if err != nil {
+		return Account{}, err
+	}
+	if !time.Now().Before(a.RefreshUntil) {
+		return Account{}, ErrLoginRequired
+	}
+	return a, nil
+}
+
+// SetRotationHook observes successful refresh rotations so callers can keep
+// owner-scoped eligibility (for example offline snapshots) across renewal.
+func (c *Client) SetRotationHook(fn func(issuer, subject, oldGeneration, newGeneration string)) {
+	c.mu.Lock()
+	c.rotateHook = fn
+	c.mu.Unlock()
+}
+
+// ProbeCore performs one bounded connection attempt to the trusted Core
+// issuer. DNS failure, connection timeout and refused/unreachable network
+// paths are a confirmed inability to connect. Any HTTP response, TLS trust
+// failure or unclassified error stays Reachable.
+func (c *Client) ProbeCore(ctx context.Context) Reachability {
+	u, err := url.Parse(c.store.Issuer)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return Reachable
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(probeCtx, "tcp", net.JoinHostPort(u.Hostname(), port))
+	if err != nil {
+		if confirmedConnectionFailure(err) {
+			return Unreachable
+		}
+		return Reachable
+	}
+	defer conn.Close()
+	if u.Scheme == "https" {
+		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
+		_ = tc.SetDeadline(time.Now().Add(3 * time.Second))
+		if err = tc.HandshakeContext(probeCtx); err != nil {
+			var unknown x509.UnknownAuthorityError
+			var hostname x509.HostnameError
+			var invalid x509.CertificateInvalidError
+			if errors.As(err, &unknown) || errors.As(err, &hostname) || errors.As(err, &invalid) {
+				return Reachable
+			}
+			if confirmedConnectionFailure(err) {
+				return Unreachable
+			}
+			return Reachable
+		}
+	}
+	return Reachable
+}
+
+func confirmedConnectionFailure(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	for _, code := range []syscall.Errno{syscall.ECONNREFUSED, syscall.ENETUNREACH, syscall.EHOSTUNREACH} {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
 }
 
 func New(dir string) *Client {
 	issuer := devoverrides.URL(ipc.Channel, "SC_ISSUER_URL", "https://ha.mcnb.dev")
+	return NewWithIssuer(dir, issuer)
+}
+
+// NewWithIssuer builds a client for an explicit trusted issuer (used by
+// isolated environments and tests).
+func NewWithIssuer(dir, issuer string) *Client {
 	return &Client{
 		store: Store{DataDir: dir, Issuer: issuer, ClientID: "samuel-desktop"},
 		http:  &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
@@ -97,15 +216,9 @@ var errCleanup = errors.New("local sign-out incomplete, check the session folder
 var errRemote = errors.New("signed out locally, remote revocation unconfirmed and will be retried")
 
 func (c *Client) Subject() (string, error) {
-	if c.cleanupPending.Load() {
-		return "", errCleanup
-	}
-	a, err := c.store.Current()
+	a, err := c.ActiveLogin()
 	if err != nil {
 		return "", err
-	}
-	if !time.Now().Before(a.RefreshUntil) {
-		return "", ErrLoginRequired
 	}
 	return a.Subject, nil
 }
@@ -198,6 +311,9 @@ func (c *Client) ensure(ctx context.Context, subject string) error {
 		return err
 	}
 	c.install(next, pair, start)
+	if hook := c.rotateHook; hook != nil {
+		hook(c.store.Issuer, next.Subject, current.Generation, next.Generation)
+	}
 	return nil
 }
 

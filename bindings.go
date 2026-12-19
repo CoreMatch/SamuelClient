@@ -77,6 +77,7 @@ import (
 	"HRPMLW/internal/interop"
 	"HRPMLW/internal/models"
 	"HRPMLW/internal/services"
+	"HRPMLW/internal/session"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -623,10 +624,21 @@ func (a *App) MicrosoftCompleteDeviceCode(flow string) *models.ApiResponse {
 	a.msFlow = ""
 	profile := exch.SelectedProfile
 	id := "ms-" + profile.ID
-	pair := services.TokenPair{AccessToken: exch.AccessToken, ClientToken: exch.ClientToken, MSARefreshToken: msa.RefreshToken, Profile: profile.ID}
+	if previous := a.microsoftAccount(); previous != nil && previous.ID != id {
+		_ = a.tokenStore.Delete(previous.ID)
+	}
+	pair := services.TokenPair{
+		AccessToken: exch.AccessToken, ClientToken: exch.ClientToken,
+		MSARefreshToken: msa.RefreshToken, Profile: profile.ID, Username: profile.Name,
+	}
 	if err = a.tokenStore.Set(id, pair); err != nil {
 		return &models.ApiResponse{Error: "Cannot save Microsoft session"}
 	}
+	if err = a.saveMicrosoftAccount(MicrosoftAccount{ID: id, UUID: profile.ID, Username: profile.Name}); err != nil {
+		_ = a.tokenStore.Delete(id)
+		return &models.ApiResponse{Error: "Cannot save Microsoft account"}
+	}
+	a.publishGameSnapshot()
 	return &models.ApiResponse{Success: true, Data: map[string]any{"id": id, "uuid": profile.ID, "username": profile.Name}}
 }
 
@@ -639,14 +651,24 @@ func (a *App) microsoftPair(id, profile string) (services.TokenPair, error) {
 	if id == "" || a.tokenStore == nil {
 		return empty, invalid
 	}
+	profile = normalizeProfileID(profile)
 	pair, err := a.tokenStore.Get(id)
-	if err != nil || pair.ClientToken == "" || pair.AccessToken == "" || pair.Profile == "" && pair.MSARefreshToken == "" || profile != "" && pair.Profile != "" && pair.Profile != profile {
+	if err != nil || pair.ClientToken == "" || pair.AccessToken == "" || pair.Profile == "" && pair.MSARefreshToken == "" || profile != "" && normalizeProfileID(pair.Profile) != profile {
 		return empty, invalid
 	}
 	if profile == "" {
-		profile = pair.Profile
+		profile = normalizeProfileID(pair.Profile)
 	}
 	if profile == "" {
+		return empty, invalid
+	}
+	if pair.Username == "" {
+		if acc := a.microsoftAccount(); acc != nil && acc.ID == id && normalizeProfileID(acc.UUID) == profile {
+			pair.Username = acc.Username
+			_ = a.tokenStore.Set(id, pair)
+		}
+	}
+	if pair.Username == "" {
 		return empty, invalid
 	}
 	if a.authService.ValidateHRPAuthToken(pair.AccessToken, pair.ClientToken).Success {
@@ -654,7 +676,7 @@ func (a *App) microsoftPair(id, profile string) (services.TokenPair, error) {
 	}
 	result := a.authService.RefreshHRPAuthTokenWithProfile(pair.AccessToken, pair.ClientToken, profile)
 	fresh, ok := result.Data.(services.AuthlibAuthResponse)
-	if !result.Success || !ok || fresh.AccessToken == "" || fresh.SelectedProfile.ID != profile {
+	if !result.Success || !ok || fresh.AccessToken == "" || normalizeProfileID(fresh.SelectedProfile.ID) != profile {
 		return empty, invalid
 	}
 	pair.AccessToken = fresh.AccessToken
@@ -984,19 +1006,18 @@ func (a *App) InstallCurseForgeMod(gameDir, profileID, projectID, versionID, fin
 
 // ==================== Launch (write, streaming) ====================
 
-// LaunchGameRequest mirrors the previous POST /api/v1/launcher/launch body so
-// the frontend can keep the same field names.
+// LaunchGameRequest is the single Minecraft launch surface. The caller names
+// an explicit online provider and profile; Go resolves the identity and
+// enforces the policy for every entry point (workspace, instance rows,
+// handoff and retries). There is no caller-controlled offline flag.
 type LaunchGameRequest struct {
-	DesktopOwner string `json:"desktop_owner,omitempty"`
-	HandoffID    string `json:"handoff_id,omitempty"`
-	VersionID    string `json:"version_id"`
-	VersionType  string `json:"version_type"`
-	Username     string `json:"username"`
-	UUID         string `json:"uuid"`
-	AccountID    string `json:"account_id,omitempty"`
-	accessToken  string
-	clientToken  string
-	AuthType     string `json:"auth_type"`
+	HandoffID   string `json:"handoff_id,omitempty"`
+	VersionID   string `json:"version_id"`
+	VersionType string `json:"version_type"`
+	Provider    string `json:"provider"` // "armorial" or "microsoft"
+	Owner       string `json:"owner,omitempty"`
+	ProfileID   string `json:"profile_id"`
+	MicrosoftID string `json:"microsoft_id,omitempty"`
 	// Optional override; empty launches with the agent bundled in the
 	// binary (ADR-0009).
 	AuthlibJar    string `json:"authlib_jar"`
@@ -1018,41 +1039,31 @@ type LaunchGameRequest struct {
 	JoinPort   int    `json:"join_port"`
 }
 
-// LaunchGame launches the game for the selected version and account. The
-// access/client tokens stay in-process. Live game output is pushed to the
-// frontend as "launcher:log" events (see the event contract at the top of
-// this file); the method returns as soon as the process has started.
+// LaunchGame launches Minecraft through the explicitly selected online
+// provider. Go resolves and verifies the identity; the only non-live path is
+// the verified Armorial snapshot used during a confirmed Core connection
+// outage. Live game output is pushed as "launcher:log" events.
 func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 	if req.VersionID == "" {
 		return &models.ApiResponse{Success: false, Error: "version_id is required"}
 	}
-	if req.Username == "" || req.UUID == "" {
-		return &models.ApiResponse{Success: false, Error: "username and uuid are required"}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider != "armorial" && provider != "microsoft" {
+		return &models.ApiResponse{Success: false, Error: "请选择 Armorial 或 Microsoft 在线身份"}
 	}
-	desktop := req.AuthType == "desktop"
-	switch {
-	case desktop:
-		if req.DesktopOwner == "" || a.desktop == nil {
-			return &models.ApiResponse{Error: "请先登录 Armorial"}
+	profileID := normalizeProfileID(req.ProfileID)
+	if len(profileID) != 32 || strings.Trim(profileID, "0123456789abcdef") != "" {
+		return &models.ApiResponse{Success: false, Error: "请选择 Minecraft 角色"}
+	}
+	if provider == "armorial" {
+		if req.Owner == "" || a.desktop == nil {
+			return &models.ApiResponse{Success: false, Error: "请先登录 Armorial"}
 		}
-		req.AuthType = "hrpauth"
-		req.AuthlibJar, req.AuthlibMeta, req.accessToken, req.clientToken = "", "", "", ""
-	case req.AuthType == "offline":
-		id, err := minecraft.OfflineID(req.Username)
-		if err != nil || req.HandoffID != "" || req.JoinServer != "" {
-			return &models.ApiResponse{Error: "离线角色无法参加匹配，或角色名无效"}
-		}
-		req.UUID, req.accessToken, req.clientToken = id, "0", "0"
-		req.AuthlibJar, req.AuthlibMeta = "", ""
-	case req.AuthType == "microsoft" && req.accessToken == "":
-		pair, err := a.microsoftPair(req.AccountID, req.UUID)
-		if err != nil {
-			return &models.ApiResponse{Error: err.Error()}
-		}
-		req.AuthlibJar, req.AuthlibMeta = "", ""
-		req.accessToken, req.clientToken = pair.AccessToken, pair.ClientToken
-	case req.accessToken == "" || req.clientToken == "":
-		return &models.ApiResponse{Success: false, Error: "access token and client token are required"}
+	} else if req.MicrosoftID == "" {
+		return &models.ApiResponse{Success: false, Error: "请先登录 Microsoft"}
+	}
+	if req.HandoffID != "" && provider != "armorial" {
+		return &models.ApiResponse{Success: false, Error: "匹配入场需要 Armorial 在线身份"}
 	}
 
 	gameDir := req.GameDir
@@ -1060,25 +1071,53 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		gameDir = a.launcherService.ResolveGameDir()
 	}
 
-	// Slice F (spec 0012 §8): every accepted launch request opens a diagnostic
-	// record at the prepare/check stage. The launch id ties the request, the
-	// process and the instance together, so an exit event that arrives after
-	// this binding returned — or after another launch started — still lands on
-	// the right row.
+	a.profileMu.Lock()
+	startEpoch := a.sessionEpoch.Load()
+	accountCtx := a.accountCtx
+	a.profileMu.Unlock()
+	if accountCtx == nil {
+		accountCtx = context.Background()
+	}
+
+	// Every accepted launch request opens a diagnostic record and a host
+	// operation keyed by its launch id.
 	trace := a.launcherService.StartLaunch(req.VersionID, launchLoaderLabel(req), gameDir)
-	// preparingFail closes a launch that never reached a process. The record
-	// deliberately carries no exit code, only the readable check error.
+	launchCtx, cancelLaunch := context.WithCancel(accountCtx)
+	a.opMu.Lock()
+	if a.launchOps == nil {
+		a.launchOps = map[string]*GameOperation{}
+	}
+	if a.launchCancels == nil {
+		a.launchCancels = map[string]context.CancelFunc{}
+	}
+	a.launchOps[trace.ID] = &GameOperation{
+		ID: trace.ID, GameID: gameMinecraft, Kind: "launch", State: "preparing",
+		Target: req.VersionID + " @ " + gameDir, Started: time.Now(),
+	}
+	a.launchCancels[trace.ID] = cancelLaunch
+	a.opMu.Unlock()
+	defer func() {
+		cancelLaunch()
+		a.opMu.Lock()
+		delete(a.launchCancels, trace.ID)
+		a.opMu.Unlock()
+	}()
+
 	preparingFail := func(msg string) *models.ApiResponse {
 		a.launcherService.FailLaunch(trace, services.LaunchStagePreparing, msg)
+		a.opMu.Lock()
+		if op := a.launchOps[trace.ID]; op != nil {
+			op.State = "failed"
+			op.Message = msg
+		}
+		a.opMu.Unlock()
+		a.publishGameSnapshot()
 		return &models.ApiResponse{Success: false, Error: msg}
 	}
 
 	var bedWars services.BedWarsLaunch
 	if req.HandoffID != "" {
 		var launchErr error
-		if !desktop {
-			req.DesktopOwner = ""
-		}
 		bedWars, launchErr = a.beginBedWarsLaunch(req)
 		if launchErr != nil {
 			return preparingFail(launchErr.Error())
@@ -1090,10 +1129,6 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		}()
 	}
 
-	// Match handoff preflight (INTEROP-SPEC §6): validate the join target
-	// grammar and dial it before spawning a doomed game process, so an
-	// unreachable match server degrades readably instead of wasting the
-	// matchmaking result.
 	if req.JoinServer != "" {
 		jt := interop.JoinTarget{Host: req.JoinServer, Port: req.JoinPort}
 		if err := jt.Validate(); err != nil {
@@ -1104,10 +1139,6 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		}
 	}
 
-	// 配置预获取: if the caller didn't supply the metadata JSON, fetch it from
-	// HRPAuth (required pre-launch step per the authlib-injector wiki). On
-	// failure we still launch; authlib-injector can fall back to a runtime
-	// fetch.
 	javaPath, err := a.prepareModpackLaunch(gameDir, req.VersionID, req.JavaPath)
 	if err != nil {
 		return preparingFail("prepare modpack: " + err.Error())
@@ -1131,8 +1162,59 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 			return preparingFail(err.Error())
 		}
 	}
+
+	var account *models.MinecraftAccount
+	var offlineSnapshot *models.OfflineSnapshot
+	usedSnapshot := false
+	switch provider {
+	case "armorial":
+		active, loginErr := a.desktop.ActiveLogin()
+		if loginErr != nil || active.Subject != req.Owner {
+			return preparingFail("请先登录 Armorial")
+		}
+		native, liveErr := minecraft.Launch(launchCtx, a.desktop, req.Owner, profileID)
+		if liveErr == nil {
+			account = &models.MinecraftAccount{
+				Username: native.Selected.Name, UUID: profileID,
+				AccessToken: native.Access, ClientToken: native.Client, AuthType: "hrpauth",
+			}
+		} else {
+			if launchCtx.Err() != nil {
+				return preparingFail("启动已取消")
+			}
+			if a.desktop.ProbeCore(launchCtx) != session.Unreachable {
+				return preparingFail(liveErr.Error())
+			}
+			snap, snapErr := a.loadOfflineSnapshot(req.Owner, profileID)
+			if snapErr != nil {
+				return preparingFail("Armorial 暂时无法连接，且没有可用的离线角色快照。请恢复网络后重试。")
+			}
+			offlineSnapshot = &models.OfflineSnapshot{
+				ProfileID: snap.ProfileID, Name: snap.Name, Model: snap.Model,
+				Skin: snap.SkinData, Cape: snap.CapeData,
+			}
+			if snap.Record.Skin != nil {
+				offlineSnapshot.SkinHash = snap.Record.Skin.Hash
+			}
+			if snap.Record.Cape != nil {
+				offlineSnapshot.CapeHash = snap.Record.Cape.Hash
+			}
+			account = &models.MinecraftAccount{Username: snap.Name, UUID: snap.ProfileID, AuthType: "hrpauth"}
+			usedSnapshot = true
+		}
+	case "microsoft":
+		pair, pairErr := a.microsoftPair(req.MicrosoftID, profileID)
+		if pairErr != nil {
+			return preparingFail(pairErr.Error())
+		}
+		account = &models.MinecraftAccount{
+			Username: pair.Username, UUID: profileID,
+			AccessToken: pair.AccessToken, ClientToken: pair.ClientToken, AuthType: "microsoft",
+		}
+	}
+
 	authlibMeta := req.AuthlibMeta
-	if authlibMeta == "" && services.IsHRPAuthAccount(req.AuthType) {
+	if authlibMeta == "" && provider == "armorial" && !usedSnapshot {
 		metaResult := a.authService.GetHRPAuthMeta()
 		if metaResult.Success {
 			if data, ok := metaResult.Data.(map[string]interface{}); ok {
@@ -1156,7 +1238,9 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		JoinServer:      req.JoinServer,
 		JoinPort:        req.JoinPort,
 	}
-
+	if offlineSnapshot != nil {
+		config.OfflineSnapshot = offlineSnapshot
+	}
 	if config.MaxMemory == 0 {
 		config.MaxMemory = 4096
 	}
@@ -1177,24 +1261,9 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		LoaderVersion: req.LoaderVersion,
 	}
 
-	if desktop {
-		native, err := minecraft.Launch(a.ctx, a.desktop, req.DesktopOwner, req.UUID)
-		if err != nil {
-			return preparingFail(err.Error())
-		}
-		req.Username, req.accessToken, req.clientToken = native.Selected.Name, native.Access, native.Client
-	}
-	account := &models.MinecraftAccount{
-		Username:    req.Username,
-		UUID:        req.UUID,
-		AccessToken: req.accessToken,
-		ClientToken: req.clientToken,
-		AuthType:    req.AuthType,
-	}
-
 	logCallback := func(source, line string) {
-		for _, secret := range []string{req.accessToken, req.clientToken} {
-			if secret != "" && secret != "0" {
+		for _, secret := range []string{account.AccessToken, account.ClientToken} {
+			if secret != "" {
 				line = strings.ReplaceAll(line, secret, "[redacted]")
 			}
 		}
@@ -1204,10 +1273,56 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 		})
 	}
 
+	// Serialize the final recheck and spawn against selection changes and
+	// logout. An active game retains its original identity once spawned.
+	a.profileMu.Lock()
+	if a.sessionEpoch.Load() != startEpoch || launchCtx.Err() != nil {
+		a.profileMu.Unlock()
+		return preparingFail("启动已取消")
+	}
+	if provider == "armorial" {
+		active, loginErr := a.desktop.ActiveLogin()
+		if loginErr != nil || active.Subject != req.Owner {
+			a.profileMu.Unlock()
+			return preparingFail("Armorial 登录状态已更改")
+		}
+		if req.HandoffID == "" && normalizeProfileID(getSetting(minecraftKey(req.Owner))) != profileID {
+			a.profileMu.Unlock()
+			return preparingFail("Minecraft 角色选择已更改，请重试")
+		}
+		if usedSnapshot {
+			snap, snapErr := a.loadOfflineSnapshot(req.Owner, profileID)
+			if snapErr != nil {
+				a.profileMu.Unlock()
+				return preparingFail("离线角色快照已失效，请恢复网络后重试。")
+			}
+			offlineSnapshot = &models.OfflineSnapshot{
+				ProfileID: snap.ProfileID, Name: snap.Name, Model: snap.Model,
+				Skin: snap.SkinData, Cape: snap.CapeData,
+			}
+			if snap.Record.Skin != nil {
+				offlineSnapshot.SkinHash = snap.Record.Skin.Hash
+			}
+			if snap.Record.Cape != nil {
+				offlineSnapshot.CapeHash = snap.Record.Cape.Hash
+			}
+			config.OfflineSnapshot = offlineSnapshot
+		}
+	}
+	var result *models.ApiResponse
 	if req.HandoffID != "" {
-		result := a.launcherService.LaunchBedWarsGameTraced(trace, config, version, account, logCallback, bedWars)
-		if result.Success {
-			a.markLaunchSuccess(req.VersionID, gameDir, result)
+		result = a.launcherService.LaunchBedWarsGameTraced(trace, config, version, account, logCallback, bedWars)
+	} else {
+		result = a.launcherService.LaunchGameTraced(trace, config, version, account, logCallback)
+	}
+	a.profileMu.Unlock()
+
+	if result != nil && result.Success {
+		a.opMu.Lock()
+		delete(a.launchOps, trace.ID)
+		a.opMu.Unlock()
+		a.markLaunchSuccess(req.VersionID, gameDir, result)
+		if req.HandoffID != "" {
 			a.handoffMu.Lock()
 			if a.consumedHandoffs == nil {
 				a.consumedHandoffs = make(map[string]time.Time)
@@ -1219,12 +1334,22 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 			}
 			a.handoffMu.Unlock()
 		}
-		return result
+		if provider == "armorial" && !usedSnapshot {
+			go func(owner, id string) {
+				captureCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				_ = a.captureMinecraftSnapshot(captureCtx, owner, id)
+			}(req.Owner, profileID)
+		}
+	} else if result != nil {
+		a.opMu.Lock()
+		if op := a.launchOps[trace.ID]; op != nil {
+			op.State = "failed"
+			op.Message = result.Error
+		}
+		a.opMu.Unlock()
 	}
-	result := a.launcherService.LaunchGameTraced(trace, config, version, account, logCallback)
-	if result != nil && result.Success {
-		a.markLaunchSuccess(req.VersionID, gameDir, result)
-	}
+	a.publishGameSnapshot()
 	return result
 }
 
@@ -1293,9 +1418,8 @@ func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch,
 	if err := h.Validate(time.Now()); err != nil {
 		return services.BedWarsLaunch{}, err
 	}
-	normalize := func(uuid string) string { return strings.ToLower(strings.ReplaceAll(uuid, "-", "")) }
-	if !services.IsHRPAuthAccount(req.AuthType) || h.Version == interop.BedWarsVersion && normalize(h.Match.ProfileUUID) != normalize(req.UUID) {
-		return services.BedWarsLaunch{}, fmt.Errorf("sign in to Samuel Client with the Armorial account for this match")
+	if h.Version == interop.BedWarsVersion && normalizeProfileID(h.Match.ProfileUUID) != normalizeProfileID(req.ProfileID) {
+		return services.BedWarsLaunch{}, fmt.Errorf("sign in to Samuel Client with the Armorial account and assigned profile for this match")
 	}
 	target := h.Match.JoinTarget
 	if h.Version == interop.BedWarsVersion && target.GameVersion != req.VersionID || target.Host != req.JoinServer || target.Port != req.JoinPort {
@@ -1304,7 +1428,7 @@ func (a *App) beginBedWarsLaunch(req LaunchGameRequest) (services.BedWarsLaunch,
 	expires, _ := time.Parse(time.RFC3339, h.ExpiresAt)
 	match := services.BedWarsLaunch{GroupID: h.Match.GroupID, Expires: expires}
 	if pin := a.pinned; pin != nil {
-		if req.DesktopOwner != pin.owner || pin.ctx.Err() != nil {
+		if req.Owner != pin.owner || pin.ctx.Err() != nil {
 			return services.BedWarsLaunch{}, fmt.Errorf("请重新连接 MatchCore Arena")
 		}
 		match.SessionActive = func() bool {

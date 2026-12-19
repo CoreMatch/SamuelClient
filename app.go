@@ -7,6 +7,7 @@ import (
 	"HRPMLW/internal/repository"
 	"HRPMLW/internal/services"
 	"HRPMLW/internal/session"
+	"HRPMLW/internal/snapshot"
 	"HRPMLW/internal/updater"
 	"context"
 	"errors"
@@ -79,6 +80,19 @@ type App struct {
 	consumedHandoffs map[string]time.Time
 	started          bool
 	deepLink         *interop.DeepLink
+
+	// Host-owned game lifecycle state: peer snapshots, per-game operations
+	// and offline presentation snapshots.
+	snapshotStore *snapshot.Store
+	snapshotMu    sync.Mutex
+	snapshotJSON  string
+	opMu          sync.Mutex
+	launchOps     map[string]*GameOperation
+	launchCancels map[string]context.CancelFunc
+	profileMu     sync.Mutex
+	sessionEpoch  atomic.Uint64
+	accountCtx    context.Context
+	accountCancel context.CancelFunc
 }
 
 // installCancel pairs a running install's cancel func with an identity the
@@ -90,8 +104,14 @@ type installCancel struct {
 
 // NewApp creates a new App application struct
 func NewApp() *App {
+	store := &snapshot.Store{Dir: filepath.Join(database.DataDir(), "snapshots")}
+	desktop := session.New(database.DataDir())
+	desktop.SetRotationHook(func(issuer, subject, oldGeneration, newGeneration string) {
+		_ = store.AdoptGeneration(issuer, subject, oldGeneration, newGeneration)
+	})
+	accountCtx, accountCancel := context.WithCancel(context.Background())
 	return &App{
-		desktop:          session.New(database.DataDir()),
+		desktop:          desktop,
 		authService:      services.NewAuthService(),
 		microsoftService: services.NewMicrosoftService(),
 		bmclService:      services.NewBMCLAPIService(),
@@ -100,6 +120,11 @@ func NewApp() *App {
 		tokenStore:       services.NewFileTokenStore(filepath.Join(database.DataDir(), "tokens.json")),
 		installCancels:   map[string]*installCancel{},
 		updateStatus:     UpdateStatus{State: "idle"},
+		snapshotStore:    store,
+		launchOps:        map[string]*GameOperation{},
+		launchCancels:    map[string]context.CancelFunc{},
+		accountCtx:       accountCtx,
+		accountCancel:    accountCancel,
 	}
 }
 
@@ -107,6 +132,9 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if a.accountCtx == nil {
+		a.accountCtx, a.accountCancel = context.WithCancel(ctx)
+	}
 
 	// Slice F (spec 0012 §8): forward every launch diagnostic to the frontend.
 	// The records are sanitized and keyed by launch id, so an exit that arrives
@@ -114,6 +142,8 @@ func (a *App) startup(ctx context.Context) {
 	a.launcherService.SetDiagnosticsSink(func(d services.LaunchDiagnostics) {
 		a.emit("launcher:diagnostics", d)
 	})
+	a.launcherService.SetRunHook(a.publishGameSnapshot)
+	a.startGameHostLoop(ctx)
 
 	// Initialize database. Data lives next to the executable (ADR-0010);
 	// adopt any pre-portability ~/.hrpml data before opening the new path.
