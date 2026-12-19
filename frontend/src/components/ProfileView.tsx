@@ -1,19 +1,21 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { LogOut, Upload, UserRound } from 'lucide-react';
-import type { StoredAccount } from '../accountStorage';
 import { t } from '../i18n';
 import { AlertDialog } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Callout } from '../ui/callout';
 import { LoadingSkeleton } from './states';
-
-const SkinViewer3D = lazy(() => import('./SkinViewer3D'));
+import type { ShellSnapshot } from '../gameShell';
 import {
   DeleteProfileTexture,
   GetProfileTextures,
+  MinecraftProfiles,
+  MicrosoftSignOut,
   UploadProfileTexture,
 } from '../../wailsjs/go/main/App';
+
+const SkinViewer3D = lazy(() => import('./SkinViewer3D'));
 
 type TextureType = 'skin' | 'cape';
 
@@ -34,9 +36,10 @@ interface ProfileTextureData {
 }
 
 interface ProfileViewProps {
-  account: StoredAccount | null;
+  shell: ShellSnapshot;
   onSignIn: () => void;
   onSignOut: () => Promise<void>;
+  onShellRefresh: () => void;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -51,10 +54,11 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export default function ProfileView({ account, onSignIn, onSignOut }: ProfileViewProps) {
-  const sessionRef = account?.authType === 'desktop' && account.owner
-    ? 'desktop:' + account.owner : account?.authType === 'microsoft' ? 'microsoft:' + account.id : '';
-  const playerUUID = account?.uuid ?? '';
+export default function ProfileView({ shell, onSignIn, onSignOut, onShellRefresh }: ProfileViewProps) {
+  const signedIn = shell.account.signed_in && Boolean(shell.account.subject);
+  const owner = shell.account.subject ?? '';
+  const microsoft = shell.account.microsoft ?? null;
+  const [profileId, setProfileId] = useState('');
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [textureDownloadBaseUrl, setTextureDownloadBaseUrl] = useState('');
   const [loading, setLoading] = useState(false);
@@ -63,13 +67,31 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
   const [notice, setNotice] = useState('');
   const [files, setFiles] = useState<Partial<Record<TextureType, File>>>({});
   const [previews, setPreviews] = useState<Partial<Record<TextureType, string>>>({});
-  const [busy, setBusy] = useState<TextureType | 'signout' | null>(null);
+  const [busy, setBusy] = useState<TextureType | 'signout' | 'microsoft' | null>(null);
   const [confirmAction, setConfirmAction] = useState<TextureType | 'signout' | null>(null);
   const inputs = useRef<Partial<Record<TextureType, HTMLInputElement | null>>>({});
 
   useEffect(() => {
     let cancelled = false;
-    if (!sessionRef) {
+    if (!signedIn || !owner) {
+      setProfileId('');
+      return;
+    }
+    MinecraftProfiles(owner)
+      .then(result => {
+        if (cancelled) return;
+        const chosen = result.selected || result.profiles[0]?.id || '';
+        setProfileId(chosen);
+      })
+      .catch(() => {
+        if (!cancelled) setProfileId('');
+      });
+    return () => { cancelled = true; };
+  }, [signedIn, owner]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!signedIn || !owner || !profileId) {
       setProfile(null);
       setLoading(false);
       setLoadingError('');
@@ -77,7 +99,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
     }
     setLoading(true);
     setLoadingError('');
-    GetProfileTextures(sessionRef)
+    GetProfileTextures('desktop:' + owner)
       .then(result => {
         if (cancelled) return;
         if (!result.success || !result.data) {
@@ -85,8 +107,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
           return;
         }
         const data = result.data as ProfileTextureData;
-        const nextProfile = data.profiles?.find(item => item.id === playerUUID) ?? null;
-        setProfile(nextProfile);
+        setProfile(data.profiles?.find(item => item.id === profileId) ?? null);
         setTextureDownloadBaseUrl(data.textureDownloadBaseUrl ?? '');
       })
       .catch(() => {
@@ -95,10 +116,8 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionRef, playerUUID]);
+    return () => { cancelled = true; };
+  }, [signedIn, owner, profileId]);
 
   useEffect(() => {
     const urls: Partial<Record<TextureType, string>> = {};
@@ -125,17 +144,16 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
   };
 
   const reloadProfile = async () => {
-    if (!sessionRef) return;
+    if (!owner || !profileId) return;
     setLoading(true);
     try {
-      const result = await GetProfileTextures(sessionRef);
+      const result = await GetProfileTextures('desktop:' + owner);
       if (!result.success || !result.data) {
         setError(result.error || t('profile.loadFailed'));
         return;
       }
       const data = result.data as ProfileTextureData;
-      const nextProfile = data.profiles?.find(item => item.id === playerUUID) ?? null;
-      setProfile(nextProfile);
+      setProfile(data.profiles?.find(item => item.id === profileId) ?? null);
       setTextureDownloadBaseUrl(data.textureDownloadBaseUrl ?? '');
     } catch {
       setError(t('profile.loadFailed'));
@@ -146,13 +164,13 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
 
   const handleUpload = async (type: TextureType) => {
     const file = files[type];
-    if (!sessionRef || !profile || !file) return;
+    if (!owner || !profile || !file) return;
     setBusy(type);
     setError('');
     setNotice('');
     try {
       const result = await UploadProfileTexture(
-        sessionRef,
+        'desktop:' + owner,
         profile.id,
         type,
         '',
@@ -187,8 +205,8 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
         await onSignOut();
         return;
       }
-      if (!sessionRef || !profile) return;
-      const result = await DeleteProfileTexture(sessionRef, profile.id, action);
+      if (!owner || !profile) return;
+      const result = await DeleteProfileTexture('desktop:' + owner, profile.id, action);
       if (!result.success) {
         setError(result.error || t('profile.deleteFailed'));
         return;
@@ -203,7 +221,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
     }
   };
 
-  if (!account) {
+  if (!signedIn) {
     return (
       <div className="rounded-lg bg-panel px-8 py-16 text-center">
         <UserRound className="mx-auto size-12 text-ink-faint" aria-hidden />
@@ -214,7 +232,6 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
     );
   }
 
-  const activeProfile = profile ?? { id: account.uuid, name: account.username };
   const previewSkin = previews.skin || profile?.textures?.skin?.url;
   const previewCape = previews.cape || profile?.textures?.cape?.url;
   const fallbackUrl = (type: TextureType) => {
@@ -225,6 +242,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
   };
   const fallbackSkin = fallbackUrl('skin');
   const fallbackCape = fallbackUrl('cape');
+
   const textureCard = (type: TextureType) => {
     const file = files[type];
     const uploading = busy === type && !!file;
@@ -246,11 +264,7 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
           onChange={event => handleFile(type, event.target.files?.[0])}
         />
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="secondary"
-            disabled={busy !== null || loading}
-            onClick={() => inputs.current[type]?.click()}
-          >
+          <Button variant="secondary" disabled={busy !== null || loading} onClick={() => inputs.current[type]?.click()}>
             <Upload className="size-4" aria-hidden />
             {file ? file.name : t('profile.chooseFile', { type: t(`profile.${type}`) })}
           </Button>
@@ -293,12 +307,12 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
                 <UserRound className="size-8" aria-hidden />
               </div>
               <div className="min-w-0 flex-1">
-                <h2 className="truncate text-2xl font-semibold text-ink">{activeProfile.name}</h2>
-                <Badge tone="success" className="mt-2">{account.authType === 'offline' ? t('profile.offline') : t(account.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}</Badge>
+                <h2 className="truncate text-2xl font-semibold text-ink">{t('profile.owner')}</h2>
+                <p className="mt-1 break-all font-mono text-sm text-ink-muted">{owner}</p>
+                <Badge tone="success" className="mt-2">{t('profile.hrpauth')}</Badge>
               </div>
             </div>
             <div className="mt-4 flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="secondary" onClick={onSignIn}>{t('profile.switch')}</Button>
               <Button variant="ghost" disabled={busy !== null} onClick={() => setConfirmAction('signout')}>
                 <LogOut className="size-4" aria-hidden />
                 {t('profile.signOut')}
@@ -306,12 +320,27 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
             </div>
             <dl className="mt-6 grid gap-4 border-t border-edge pt-5 sm:grid-cols-2">
               <div>
-                <dt className="text-xs font-medium uppercase tracking-wide text-ink-faint">{t('profile.playerName')}</dt>
-                <dd className="mt-1 text-sm text-ink">{activeProfile.name}</dd>
+                <dt className="text-xs font-medium uppercase tracking-wide text-ink-faint">{t('profile.microsoftSection')}</dt>
+                <dd className="mt-1 text-sm text-ink">
+                  {microsoft ? microsoft.username : t('profile.noMicrosoft')}
+                </dd>
               </div>
-              <div>
-                <dt className="text-xs font-medium uppercase tracking-wide text-ink-faint">{t('profile.uuid')}</dt>
-                <dd className="mt-1 break-all font-mono text-sm text-ink">{activeProfile.id}</dd>
+              <div className="flex items-end">
+                {microsoft && (
+                  <Button
+                    variant="ghost"
+                    loading={busy === 'microsoft'}
+                    onClick={() => {
+                      setBusy('microsoft');
+                      void MicrosoftSignOut().finally(() => {
+                        setBusy(null);
+                        onShellRefresh();
+                      });
+                    }}
+                  >
+                    {t('profile.microsoftSignOut')}
+                  </Button>
+                )}
               </div>
             </dl>
           </div>
@@ -336,18 +365,20 @@ export default function ProfileView({ account, onSignIn, onSignOut }: ProfileVie
         </div>
       </section>
 
-      {account.authType !== 'offline' && <div>
-        <div className="mb-4">
-          <h2 className="text-xl font-semibold text-ink">{t('profile.texturesTitle')}</h2>
-          <p className="mt-1 text-sm text-ink-muted">{t('profile.texturesDescription')}</p>
-        </div>
-        {loading ? <LoadingSkeleton rows={3} /> : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            {textureCard('skin')}
-            {textureCard('cape')}
+      {profileId && (
+        <div>
+          <div className="mb-4">
+            <h2 className="text-xl font-semibold text-ink">{t('profile.texturesTitle')}</h2>
+            <p className="mt-1 text-sm text-ink-muted">{t('profile.texturesDescription')}</p>
           </div>
-        )}
-      </div>}
+          {loading ? <LoadingSkeleton rows={3} /> : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {textureCard('skin')}
+              {textureCard('cape')}
+            </div>
+          )}
+        </div>
+      )}
 
       <AlertDialog
         open={confirmAction !== null}

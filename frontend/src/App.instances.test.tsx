@@ -1,79 +1,50 @@
-// App-level wiring for the instance library (spec 0012 §5.1): the library is
-// the landing view, a row click without a session defers to login and must be
-// confirmed by a second click, and stale targets are never launched.
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
-import { LaunchGame } from '../wailsjs/go/main/App';
-import { restoreLastUsedAccount, saveAccount } from './accountStorage';
-import { versionKey } from './types';
-import type { DiskVersion } from './types';
-import type { StoredAccount } from './accountStorage';
+import {
+  GetInstalledVersions,
+  GetJavaInstallations,
+  GetLauncherConfig,
+  GetShellSnapshot,
+  GetUpdateStatus,
+  LaunchGame,
+  MinecraftProfiles,
+  SetActiveGame,
+} from '../wailsjs/go/main/App';
+import type { ShellSnapshot } from './gameShell';
+import type { HandoffPayload } from './types';
 
-const ROOT_A = '/games/root-a';
-const ROOT_B = '/games/root-b';
-
-const signedAccount: StoredAccount = {
-  id: 'acct-1',
-  username: 'Player',
-  uuid: '0b9f1c2e-0000-0000-0000-000000000000',
-  authType: 'desktop', owner: 'subject',
-  accessToken: 'token',
-  clientToken: 'client',
-};
+const eventListeners = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
 
 vi.mock('@ha/ui', () => ({ Asset: () => null }));
-vi.mock('./components/HomeView', () => ({ default: () => 'Home page' }));
-vi.mock('./components/VersionManager', () => ({ default: () => 'Versions page' }));
-vi.mock('./components/ProfileView', () => ({ default: () => 'Profile page' }));
-vi.mock('./components/SettingsView', () => ({ default: () => 'Settings page' }));
+vi.mock('./components/MinecraftWorkspace', () => ({ default: () => <div>Minecraft workspace</div> }));
+vi.mock('./components/Warfare', () => ({ default: () => <div>RW workspace</div> }));
+vi.mock('./components/ProfileView', () => ({ default: () => <div>Account page</div> }));
+vi.mock('./components/SettingsView', () => ({ default: () => <div>Settings page</div> }));
+vi.mock('./components/LoginView', () => ({ default: () => <div>Login page</div> }));
 vi.mock('./components/HandoffBanner', () => ({ default: () => null }));
-// The login view resolves onLoginSuccess the same way the real one does: with
-// the account object App hands to saveAccount.
-vi.mock('./components/LoginView', () => ({
-  default: ({ onLoginSuccess }: { onLoginSuccess: (account: StoredAccount) => Promise<boolean> }) => (
-    <button onClick={() => void onLoginSuccess(signedAccount)}>
-      Complete login
-    </button>
-  ),
-}));
-
 vi.mock('./accountStorage', () => ({
-  saveAccount: vi.fn(async (account: unknown) => ({ account, tokenStorageError: '' })),
-  restoreLastUsedAccount: vi.fn(async () => ({ account: null, needsReLogin: false, storageError: '' })),
-  consumeOfflineRemovedNotice: vi.fn(() => null),
-  clearStoredAccounts: vi.fn(async () => {}),
+  getMigrationOutcome: () => ({ done: true, storageError: '' }),
 }));
 
 vi.mock('../wailsjs/go/main/App', () => ({
   GetPendingHandoff: vi.fn(async () => ({ success: true, data: { status: 'none' } })),
   DismissHandoff: vi.fn(async () => ({ success: true })),
-  GetInstalledVersions: vi.fn(async () => ({
-    success: true,
-    data: {
-      versions: [
-        { id: '1.20.4', type: 'release', has_json: true, has_jar: true, game_dir: '/games/root-a' },
-        { id: '1.20.4', type: 'release', has_json: true, has_jar: true, game_dir: '/games/root-b' },
-      ] as DiskVersion[],
-    },
-  })),
-  GetLastLaunchTimes: vi.fn(async () => ({ success: true, data: { times: {} } })),
-  OpenGameDir: vi.fn(async () => ({ success: true, data: { path: '/games/root-a', opened: true } })),
-  LaunchGame: vi.fn(async () => ({ success: true, data: { pid: 777 } })),
-  GetJavaInstallations: vi.fn(async () => ({
-    success: true,
-    data: { installations: [{ id: 'j1', path: '/jdk/17/bin/java', version: '17', isDefault: true }] },
-  })),
-  GetLauncherConfig: vi.fn(async () => ({
-    success: true,
-    data: { max_memory: 4096, min_memory: 1024, game_dir: '/games/root-a', width: 854, height: 480, java_args: '' },
-  })),
+  GetInstalledVersions: vi.fn(async () => ({ success: true, data: { versions: [] } })),
+  LaunchGame: vi.fn(async () => ({ success: true, data: { pid: 777, launch_id: 'launch-bw' } })),
   CancelInstall: vi.fn(async () => ({ success: true })),
   GetDownloadTasks: vi.fn(async () => ({ success: true, data: [] })),
   RetryDownload: vi.fn(async () => ({ success: true })),
   GetLaunchDiagnostics: vi.fn(async () => ({ success: true, data: [] })),
-  CopyLaunchSummary: vi.fn(async () => ({ success: false, error: 'no diagnostic for that launch' })),
+  GetShellSnapshot: vi.fn(),
+  SetActiveGame: vi.fn(async () => ({ success: true })),
+  DesktopLogout: vi.fn(async () => undefined),
+  MinecraftProfiles: vi.fn(),
+  GetJavaInstallations: vi.fn(async () => ({ success: true, data: [] })),
+  GetLauncherConfig: vi.fn(async () => ({
+    success: true,
+    data: { max_memory: 4096, min_memory: 1024, java_args: '', game_width: 854, game_height: 480 },
+  })),
   GetUpdateStatus: vi.fn(async () => ({
     success: true,
     data: { state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false, downloaded: 0, total: 0, error: '' },
@@ -83,106 +54,96 @@ vi.mock('../wailsjs/go/main/App', () => ({
 }));
 
 vi.mock('../wailsjs/runtime/runtime', () => ({
-  // useUpdateStatus cleans up through the unsubscribe handle EventsOn returns.
-  EventsOn: vi.fn(() => () => {}),
-  EventsOff: vi.fn(),
+  EventsOn: vi.fn((name: string, callback: (payload: unknown) => void) => {
+    eventListeners.set(name, callback);
+    return () => eventListeners.delete(name);
+  }),
+  EventsOff: vi.fn((name: string) => eventListeners.delete(name)),
 }));
 
-describe('instance library launch flow', () => {
+const owner = 'owner-subject';
+const assignedProfile = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const shell: ShellSnapshot = {
+  active_game: 'rw',
+  minecraft_provider: 'armorial',
+  account: { signed_in: true, subject: owner },
+  games: [
+    { id: 'minecraft', available: true, installed: true, running: false },
+    { id: 'rw', available: true, installed: true, running: false },
+  ],
+};
+
+function bedWarsHandoff(): HandoffPayload {
+  return {
+    version: 2,
+    handoff_id: 'bw-handoff',
+    nonce: 'nonce',
+    expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+    match: {
+      match_id: 'group-7',
+      group_id: 7,
+      profile_uuid: assignedProfile,
+      mode: 'bedwars',
+      join_target: { host: 'bw.example', port: 25565, game_version: '1.8.9' },
+    },
+  };
+}
+
+describe('BedWars handoff routing', () => {
   beforeEach(() => {
-    localStorage.clear();
-    vi.mocked(restoreLastUsedAccount).mockResolvedValue({ account: null, needsReLogin: false, storageError: '' });
-    vi.mocked(saveAccount).mockImplementation(async account => ({ account: account as StoredAccount, tokenStorageError: '' }));
+    eventListeners.clear();
+    vi.mocked(GetShellSnapshot).mockResolvedValue({ success: true, data: shell } as never);
+    vi.mocked(GetUpdateStatus).mockResolvedValue({
+      success: true,
+      data: { state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false, downloaded: 0, total: 0, error: '' },
+    } as never);
+    vi.mocked(MinecraftProfiles).mockResolvedValue({
+      profiles: [{ id: assignedProfile, name: 'Assigned', is_default: false }],
+      selected: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    } as never);
+    vi.mocked(GetInstalledVersions).mockResolvedValue({
+      success: true,
+      data: {
+        versions: [{ id: '1.8.9', type: 'release', has_json: true, has_jar: true, game_dir: '/games/bw' }],
+      },
+    } as never);
     vi.mocked(LaunchGame).mockClear();
+    vi.mocked(SetActiveGame).mockClear();
   });
 
-  // A4: a row click with no session remembers the row and opens login.
-  it('remembers the clicked row and opens login without launching', async () => {
+  it('routes to Minecraft without rewriting the persisted workspace preference', async () => {
     render(<App />);
-    const clicked = await screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_B})` });
-    fireEvent.click(clicked);
+    expect(await screen.findByText('RW workspace')).toBeTruthy();
 
-    expect(await screen.findByText('Complete login')).toBeTruthy();
-    expect(LaunchGame).not.toHaveBeenCalled();
-  });
-
-  // A4: after login the row is focused but the player must click again.
-  it('returns to the library, focuses the row and waits for a second click', async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_B})` }));
-    fireEvent.click(await screen.findByText('Complete login'));
-
-    const button = await screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_B})` });
-    await waitFor(() => expect(document.activeElement).toBe(button));
-    expect(screen.queryByText('Complete login')).toBeNull();
-    expect(LaunchGame).not.toHaveBeenCalled();
-
-    fireEvent.click(button);
-    await waitFor(() => expect(LaunchGame).toHaveBeenCalledTimes(1));
-    const request = vi.mocked(LaunchGame).mock.calls[0][0] as { game_dir: string; version_id: string; username: string };
-    // The launch addresses exactly the root that was clicked, not the default.
-    expect(request.game_dir).toBe(ROOT_B);
-    expect(request.version_id).toBe('1.20.4');
-    expect(request.username).toBe(signedAccount.username);
-  });
-
-  // A4: leaving the detour (navigation or an account switch) discards it.
-  it('drops the waiting row once the player navigates away', async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_B})` }));
-    await screen.findByText('Complete login');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    expect(await screen.findByText('Home page')).toBeTruthy();
-
-    // A later login must not steal the view back to the library or focus a row.
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    fireEvent.click(await screen.findByText('Complete login'));
-    await waitFor(() => expect(screen.queryByText('Complete login')).toBeNull());
-    expect(screen.getByText('Home page')).toBeTruthy();
-    expect(document.activeElement).toBe(document.body);
-    expect(LaunchGame).not.toHaveBeenCalled();
-  });
-
-  it('selects the row and keeps it visible when the session is already valid', async () => {
-    vi.mocked(restoreLastUsedAccount).mockResolvedValue({
-      account: signedAccount, needsReLogin: false, storageError: '',
+    act(() => {
+      eventListeners.get('interop:handoff')?.({ status: 'pending', handoff: bedWarsHandoff() });
     });
-    render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_A})` }));
-    await waitFor(() => expect(LaunchGame).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(LaunchGame).mock.calls[0][0]).toEqual(
-      expect.objectContaining({ game_dir: ROOT_A }),
-    );
-    // The landing view is the library, and the row identity carries its root.
-    expect(versionKey({ id: '1.20.4', gameDir: ROOT_A, type: 'release', installed: true }))
-      .not.toBe(versionKey({ id: '1.20.4', gameDir: ROOT_B, type: 'release', installed: true }));
+    expect(await screen.findByText('Minecraft workspace')).toBeTruthy();
+    expect(SetActiveGame).not.toHaveBeenCalled();
   });
 
-  // A5: every existing destination stays reachable from the library.
-  it('reaches every view from the instance library', async () => {
-    vi.mocked(restoreLastUsedAccount).mockResolvedValue({
-      account: signedAccount, needsReLogin: false, storageError: '',
-    });
+  it('launches the assigned profile with the handoff destination', async () => {
     render(<App />);
-    expect(await screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_A})` })).toBeTruthy();
+    await screen.findByText('RW workspace');
 
-    const views: Array<[string, () => Promise<unknown>]> = [
-      ['Play', () => screen.findByText('Home page')],
-      ['Versions', () => screen.findByText('Versions page')],
-      ['Profile', () => screen.findByText('Profile page')],
-      ['Settings', () => screen.findByText('Settings page')],
-      ['Instances', () => screen.findByRole('button', { name: `Launch: 1.20.4 (${ROOT_A})` })],
-    ];
-    for (const [label, find] of views) {
-      fireEvent.click(screen.getByRole('button', { name: label }));
-      await find();
-    }
+    act(() => {
+      eventListeners.get('interop:handoff')?.({ status: 'pending', handoff: bedWarsHandoff() });
+    });
 
-    // The account chip is reachable from every view and opens the profile
-    // view, so the account and update flows are never stranded.
-    fireEvent.click(screen.getByRole('button', { name: /Player/ }));
-    expect(await screen.findByText('Profile page')).toBeTruthy();
+    await waitFor(() => expect(LaunchGame).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(LaunchGame).mock.calls[0][0]).toEqual(expect.objectContaining({
+      provider: 'armorial',
+      owner,
+      profile_id: assignedProfile,
+      handoff_id: 'bw-handoff',
+      version_id: '1.8.9',
+      game_dir: '/games/bw',
+      join_server: 'bw.example',
+      join_port: 25565,
+    }));
+    expect(SetActiveGame).not.toHaveBeenCalled();
+    expect(GetJavaInstallations).toHaveBeenCalled();
+    expect(GetLauncherConfig).toHaveBeenCalled();
   });
 });

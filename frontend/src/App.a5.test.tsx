@@ -1,50 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
-import { DismissHandoff, GetPendingHandoff, GetUpdateStatus } from '../wailsjs/go/main/App';
+import { DismissHandoff, GetPendingHandoff, GetShellSnapshot, GetUpdateStatus } from '../wailsjs/go/main/App';
+import type { ShellSnapshot } from './gameShell';
 import type { HandoffPayload } from './types';
 
-// eventListeners lets the tests fire the same Wails events the backend emits
-// (interop:handoff, launcher:update), so the deep A5 entries are exercised
-// through the real App shell instead of stubs.
 const eventListeners = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
 
-vi.mock('@ha/ui', () => ({
-  Asset: () => null,
-}));
-
-// Deep views are covered by their own suites; here only the library → view
-// wiring and the App-level banner/dialog entries stay under test.
-vi.mock('./components/HomeView', () => ({ default: () => 'Home page' }));
-vi.mock('./components/VersionManager', () => ({ default: () => 'Versions page' }));
-vi.mock('./components/ProfileView', () => ({ default: () => 'Profile page' }));
-vi.mock('./components/SettingsView', () => ({ default: () => 'Settings page' }));
-vi.mock('./components/LoginView', () => ({ default: () => 'Login page' }));
-vi.mock('./components/GameView', () => ({ default: () => 'Game page' }));
-// The library stub exposes the two empty-state entries (spec 0012 §5.1) so
-// the test clicks the real wiring. HandoffBanner and UpdateDialog stay real:
-// they ARE the A5 entries under test.
-vi.mock('./components/InstanceLibrary', () => ({
-  default: ({ onCreateInstance, onAddGameFolder }: {
-    onCreateInstance: () => void;
-    onAddGameFolder: () => void;
-  }) => (
-    <div>
-      Instance library
-      <button onClick={onCreateInstance}>Create instance</button>
-      <button onClick={onAddGameFolder}>Add game folder</button>
-    </div>
-  ),
-}));
-
+vi.mock('@ha/ui', () => ({ Asset: () => null }));
+vi.mock('./components/MinecraftWorkspace', () => ({ default: () => <div>Minecraft workspace</div> }));
+vi.mock('./components/Warfare', () => ({ default: () => <div>RW workspace</div> }));
+vi.mock('./components/ProfileView', () => ({ default: () => <div>Account page</div> }));
+vi.mock('./components/SettingsView', () => ({ default: () => <div>Settings page</div> }));
+vi.mock('./components/LoginView', () => ({ default: () => <div>Login page</div> }));
 vi.mock('./accountStorage', () => ({
-  saveAccount: vi.fn(),
-  restoreLastUsedAccount: vi.fn(async () => ({
-    account: null,
-    needsReLogin: false,
-    storageError: '',
-  })),
-  consumeOfflineRemovedNotice: vi.fn(() => null),
+  getMigrationOutcome: () => ({ done: true, storageError: '' }),
 }));
 
 vi.mock('../wailsjs/go/main/App', () => ({
@@ -56,13 +26,13 @@ vi.mock('../wailsjs/go/main/App', () => ({
   GetDownloadTasks: vi.fn(async () => ({ success: true, data: [] })),
   RetryDownload: vi.fn(async () => ({ success: true })),
   GetLaunchDiagnostics: vi.fn(async () => ({ success: true, data: [] })),
-  CopyLaunchSummary: vi.fn(async () => ({ success: false, error: 'no diagnostic for that launch' })),
+  GetShellSnapshot: vi.fn(),
+  SetActiveGame: vi.fn(async () => ({ success: true })),
+  DesktopLogout: vi.fn(async () => undefined),
+  MinecraftProfiles: vi.fn(async () => ({ profiles: [], selected: '' })),
   GetUpdateStatus: vi.fn(async () => ({
     success: true,
-    data: {
-      state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false,
-      downloaded: 0, total: 0, error: '',
-    },
+    data: { state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false, downloaded: 0, total: 0, error: '' },
   })),
   CheckForUpdates: vi.fn(async () => ({ success: true })),
   InstallUpdate: vi.fn(async () => ({ success: true })),
@@ -76,8 +46,16 @@ vi.mock('../wailsjs/runtime/runtime', () => ({
   EventsOff: vi.fn((name: string) => eventListeners.delete(name)),
 }));
 
-// pendingHandoff is an INTEROP-SPEC v1 result: version 1 never auto-joins, so
-// the banner's controls stay the only way through.
+const shell: ShellSnapshot = {
+  active_game: 'minecraft',
+  minecraft_provider: 'armorial',
+  account: { signed_in: false },
+  games: [
+    { id: 'minecraft', available: true, installed: true, running: false },
+    { id: 'rw', available: true, installed: false, running: false },
+  ],
+};
+
 function handoffPayload(): HandoffPayload {
   return {
     version: 1,
@@ -91,39 +69,33 @@ function handoffPayload(): HandoffPayload {
   };
 }
 
-describe('App A5 entries (spec 0012 §5.5)', () => {
+describe('App entries', () => {
   beforeEach(() => {
     eventListeners.clear();
     localStorage.clear();
-    vi.mocked(GetPendingHandoff).mockResolvedValue({ success: true, data: { status: 'none' } });
+    vi.mocked(GetPendingHandoff).mockResolvedValue({ success: true, data: { status: 'none' } } as never);
+    vi.mocked(GetShellSnapshot).mockResolvedValue({ success: true, data: shell } as never);
     vi.mocked(GetUpdateStatus).mockResolvedValue({
       success: true,
-      data: {
-        state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false,
-        downloaded: 0, total: 0, error: '',
-      },
-    });
+      data: { state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false, downloaded: 0, total: 0, error: '' },
+    } as never);
   });
 
-  it('reaches Versions and Settings from the instance library entries', async () => {
+  it('reaches Account and Settings from the shell and returns to the workspace', async () => {
     render(<App />);
-    expect(await screen.findByText('Instance library')).toBeTruthy();
+    expect(await screen.findByText('Minecraft workspace')).toBeTruthy();
 
-    // The create-instance entry lands on the Versions page, where the
-    // modpack import tab and the loader settings live.
-    fireEvent.click(screen.getByRole('button', { name: 'Create instance' }));
-    expect(screen.getByText('Versions page')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Instances' }));
-    await screen.findByText('Instance library');
-    // The add-folder entry lands on Settings, where mod management lives.
-    fireEvent.click(screen.getByRole('button', { name: 'Add game folder' }));
-    expect(screen.getByText('Settings page')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Settings/ }));
+    expect(await screen.findByText('Settings page')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Account/ }));
+    expect(await screen.findByText('Account page')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Minecraft/ }));
+    expect(await screen.findByText('Minecraft workspace')).toBeTruthy();
   });
 
   it('surfaces an interop:handoff event as a banner with login and dismiss controls', async () => {
     render(<App />);
-    await screen.findByText('Instance library');
+    await screen.findByText('Minecraft workspace');
     expect(screen.queryByText('Match found')).toBeNull();
 
     act(() => {
@@ -131,7 +103,6 @@ describe('App A5 entries (spec 0012 §5.5)', () => {
     });
 
     expect(await screen.findByText('Match found')).toBeTruthy();
-    // Signed out: the join CTA degrades to login instead of dropping the match.
     expect(screen.getByRole('button', { name: 'Log in' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(DismissHandoff).toHaveBeenCalled());
@@ -142,7 +113,7 @@ describe('App A5 entries (spec 0012 §5.5)', () => {
     vi.mocked(GetPendingHandoff).mockResolvedValue({
       success: true,
       data: { status: 'pending', handoff: handoffPayload() },
-    });
+    } as never);
     render(<App />);
     expect(await screen.findByText('Match found')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy();
@@ -150,19 +121,18 @@ describe('App A5 entries (spec 0012 §5.5)', () => {
 
   it('opens a non-blocking update dialog when launcher:update reports a new version', async () => {
     render(<App />);
-    await screen.findByText('Instance library');
+    await screen.findByText('Minecraft workspace');
     expect(screen.queryByText('Update available')).toBeNull();
 
     act(() => {
       eventListeners.get('launcher:update')?.({
-        state: 'available', version: 'v9.0.0', notes: 'Instance library fixes',
+        state: 'available', version: 'v9.0.0', notes: 'Workspace fixes',
         mandatory: false, allowDowngrade: false, downloaded: 0, total: 0, error: '',
       });
     });
 
     expect(await screen.findByText('Update available')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Install now' })).toBeTruthy();
-    // Non-mandatory updates never hide the library behind the dialog.
-    expect(screen.getByText('Instance library')).toBeTruthy();
+    expect(screen.getByText('Minecraft workspace')).toBeTruthy();
   });
 });

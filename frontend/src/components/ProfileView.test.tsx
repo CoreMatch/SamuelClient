@@ -1,16 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProfileView from './ProfileView';
-import type { StoredAccount } from '../accountStorage';
+import type { ShellSnapshot } from '../gameShell';
 import {
   DeleteProfileTexture,
   GetProfileTextures,
+  MinecraftProfiles,
+  MicrosoftSignOut,
   UploadProfileTexture,
 } from '../../wailsjs/go/main/App';
 
 vi.mock('../../wailsjs/go/main/App', () => ({
   DeleteProfileTexture: vi.fn(),
   GetProfileTextures: vi.fn(),
+  MinecraftProfiles: vi.fn(),
+  MicrosoftSignOut: vi.fn(async () => ({ success: true })),
   UploadProfileTexture: vi.fn(),
 }));
 vi.mock('./SkinViewer3D', () => ({
@@ -19,21 +23,23 @@ vi.mock('./SkinViewer3D', () => ({
 
 const mockGetTextures = vi.mocked(GetProfileTextures);
 const mockDeleteTexture = vi.mocked(DeleteProfileTexture);
-const account: StoredAccount = {
-  id: 'account-1',
-  username: 'Steve',
-  uuid: '0123456789abcdef0123456789abcdef',
-  authType: 'desktop', owner: 'subject',
-  accessToken: 'session-token',
-  clientToken: 'client-token',
+const profileID = '0123456789abcdef0123456789abcdef';
+const shell: ShellSnapshot = {
+  minecraft_provider: 'armorial',
+  games: [],
+  account: {
+    signed_in: true,
+    subject: 'owner-subject',
+    microsoft: { id: 'ms-1', uuid: profileID, username: 'SteveMS' },
+  },
 };
 const textureResponse = {
   success: true,
   error: '',
   data: {
     profiles: [{
-      id: account.uuid,
-      name: account.username,
+      id: profileID,
+      name: 'Steve',
       textures: {
         skin: { url: 'https://ha.mcnb.dev/textures/skin-hash' },
       },
@@ -44,43 +50,39 @@ const textureResponse = {
 describe('ProfileView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockGetTextures.mockResolvedValue(textureResponse);
-    mockDeleteTexture.mockResolvedValue({ success: true, data: null, error: '' });
-    vi.mocked(UploadProfileTexture).mockResolvedValue({ success: true, data: null, error: '' });
+    mockGetTextures.mockResolvedValue(textureResponse as never);
+    mockDeleteTexture.mockResolvedValue({ success: true, data: null, error: '' } as never);
+    vi.mocked(UploadProfileTexture).mockResolvedValue({ success: true, data: null, error: '' } as never);
+    vi.mocked(MinecraftProfiles).mockResolvedValue({
+      profiles: [{ id: profileID, name: 'Steve', is_default: true }],
+      selected: profileID,
+    } as never);
   });
 
-  it('shows the signed-in player identity and current texture state', async () => {
-    render(<ProfileView account={account} onSignIn={vi.fn()} onSignOut={vi.fn()} />);
+  it('shows the Armorial owner and the selected Minecraft profile textures', async () => {
+    render(<ProfileView shell={shell} onSignIn={vi.fn()} onSignOut={vi.fn()} onShellRefresh={vi.fn()} />);
 
-    expect(await screen.findByRole('heading', { name: 'Steve' })).toBeTruthy();
-    expect(screen.getByText(account.uuid)).toBeTruthy();
-    expect(screen.getByText('Armorial account')).toBeTruthy();
-    expect(screen.getByText('Skin')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Armorial account' })).toBeTruthy();
+    expect(screen.getByText('owner-subject')).toBeTruthy();
+    expect(screen.getByText('SteveMS')).toBeTruthy();
+    expect(await screen.findByText('Skin')).toBeTruthy();
     expect(screen.getByText('Cape')).toBeTruthy();
-    expect(screen.getByText('Active')).toBeTruthy();
+    expect(await screen.findByText('Active')).toBeTruthy();
     expect(screen.getByText('Not set')).toBeTruthy();
-    expect(screen.queryByLabelText('Skin model')).toBeNull();
     expect(await screen.findByTestId('skin-viewer-3d')).toBeTruthy();
-    expect(mockGetTextures).toHaveBeenCalledWith('desktop:subject');
+    await waitFor(() => expect(mockGetTextures).toHaveBeenCalledWith('desktop:owner-subject'));
   });
 
-  it('uses the exchanged Yggdrasil session for Microsoft sign-ins, not OAuth credentials', async () => {
-    const microsoftAccount = {
-      ...account,
-      authType: 'microsoft' as const,
-      accessToken: 'yggdrasil-session-from-microsoft-exchange',
-      msaRefreshToken: 'msa-oauth-refresh-token',
-    };
-    render(<ProfileView account={microsoftAccount} onSignIn={vi.fn()} onSignOut={vi.fn()} />);
-
-    await screen.findByRole('heading', { name: 'Steve' });
-
-    expect(mockGetTextures).toHaveBeenCalledWith('microsoft:account-1');
-    expect(mockGetTextures).not.toHaveBeenCalledWith('msa-oauth-refresh-token');
+  it('signs out the independent Microsoft identity', async () => {
+    const refresh = vi.fn();
+    render(<ProfileView shell={shell} onSignIn={vi.fn()} onSignOut={vi.fn()} onShellRefresh={refresh} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out Microsoft' }));
+    await waitFor(() => expect(MicrosoftSignOut).toHaveBeenCalled());
+    expect(refresh).toHaveBeenCalled();
   });
 
   it('confirms and removes the active cape through Yggdrasil', async () => {
-    const capeResponse = {
+    mockGetTextures.mockResolvedValue({
       ...textureResponse,
       data: {
         profiles: [{
@@ -88,24 +90,26 @@ describe('ProfileView', () => {
           textures: { cape: { url: 'https://ha.mcnb.dev/textures/cape-hash' } },
         }],
       },
-    };
-    mockGetTextures.mockResolvedValue(capeResponse);
-    render(<ProfileView account={account} onSignIn={vi.fn()} onSignOut={vi.fn()} />);
+    } as never);
+    render(<ProfileView shell={shell} onSignIn={vi.fn()} onSignOut={vi.fn()} onShellRefresh={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
 
     await waitFor(() => {
-      expect(mockDeleteTexture).toHaveBeenCalledWith('desktop:subject', account.uuid, 'cape');
+      expect(mockDeleteTexture).toHaveBeenCalledWith('desktop:owner-subject', profileID, 'cape');
     });
-    expect(await screen.findByText('Cape removed successfully.')).toBeTruthy();
   });
 
-  it('offers sign-in when there is no active player', () => {
+  it('offers sign-in when signed out', () => {
     const onSignIn = vi.fn();
-    render(<ProfileView account={null} onSignIn={onSignIn} onSignOut={vi.fn()} />);
-
+    render(<ProfileView
+      shell={{ ...shell, account: { signed_in: false } }}
+      onSignIn={onSignIn}
+      onSignOut={vi.fn()}
+      onShellRefresh={vi.fn()}
+    />);
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(onSignIn).toHaveBeenCalledOnce();
     expect(mockGetTextures).not.toHaveBeenCalled();

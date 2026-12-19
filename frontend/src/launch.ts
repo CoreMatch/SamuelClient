@@ -1,16 +1,13 @@
 // launch.ts is the single implementation of launch-request assembly, Java
-// selection and session checks (spec 0012 §5.1). HomeView and the instance
-// library both call into it so a row launches with exactly the same payload the
-// Play page builds; the caller always passes the target in, never reads it back
-// out of React state after a setState.
+// selection and identity checks for Minecraft. The workspace, instance rows
+// and BedWars handoff all call into it so Go receives one explicit provider
+// and profile instead of a caller-supplied identity.
 
 import { GetJavaInstallations, GetLauncherConfig, LaunchGame } from '../wailsjs/go/main/App';
-import type { StoredAccount } from './accountStorage';
 import { t } from './i18n';
 
 export const JAVA_STORAGE_KEY = 'selected_java';
 
-// Shapes of the backend payloads consumed here (see bindings.go).
 export interface JavaInstallation {
   id: number;
   path: string;
@@ -42,6 +39,10 @@ export interface LaunchTarget {
   gameDir?: string;
 }
 
+export type LaunchIdentity =
+  | { provider: 'armorial'; owner: string; profileId: string }
+  | { provider: 'microsoft'; microsoftId: string; profileId: string };
+
 interface BackendLauncherConfig {
   max_memory: number;
   min_memory: number;
@@ -50,8 +51,6 @@ interface BackendLauncherConfig {
   game_height: number;
 }
 
-// Loader ids mirror the backend install scheme (bindings.go):
-// fabric-loader-<lv>-<mc>, <mc>-forge<lv>.
 export interface InstalledLoader {
   type: 'fabric' | 'forge';
   version: string;
@@ -65,8 +64,6 @@ export function detectLoader(versionId: string): InstalledLoader | null {
   return null;
 }
 
-// pickJavaInstallation resolves the Java to launch with: the user's stored
-// choice wins over the auto-detected default.
 export function pickJavaInstallation(
   installations: JavaInstallation[],
   storedId: string | null = localStorage.getItem(JAVA_STORAGE_KEY),
@@ -76,33 +73,39 @@ export function pickJavaInstallation(
   return stored ?? defaultJava ?? installations[0] ?? null;
 }
 
-// buildLaunchRequest assembles the LaunchGame payload for one target. Tokens
-// are passed through the in-process Wails binding only (ADR-0004).
+// identityGap reports why an identity cannot launch, or null when it can.
+export function identityGap(identity: LaunchIdentity | null): 'missing' | null {
+  if (!identity) return 'missing';
+  if (identity.provider === 'armorial') {
+    return identity.owner && identity.profileId ? null : 'missing';
+  }
+  return identity.microsoftId && identity.profileId ? null : 'missing';
+}
+
 export function buildLaunchRequest(
   target: LaunchTarget,
-  account: StoredAccount,
+  identity: LaunchIdentity,
   javaPath: string,
   settings: LaunchSettings,
+  extra: { handoffId?: string; joinServer?: string; joinPort?: number } = {},
 ) {
   const loader = detectLoader(target.id);
   return {
+    handoff_id: extra.handoffId ?? '',
     version_id: target.id,
     version_type: target.type,
-    username: account.username,
-    uuid: account.uuid,
-    account_id: account.id,
-    auth_type: account.authType,
-    desktop_owner: account.owner,
+    provider: identity.provider,
+    owner: identity.provider === 'armorial' ? identity.owner : '',
+    profile_id: identity.profileId,
+    microsoft_id: identity.provider === 'microsoft' ? identity.microsoftId : '',
     authlib_jar: '',
     authlib_meta: '',
-    // An empty game dir falls back to the backend default; a row always
-    // carries its own root so the clicked folder is the one that launches.
     game_dir: target.gameDir ?? '',
     java_path: javaPath,
     loader_type: loader?.type ?? '',
     loader_version: loader?.version ?? '',
-    join_server: '',
-    join_port: 0,
+    join_server: extra.joinServer ?? '',
+    join_port: extra.joinPort ?? 0,
     max_memory: settings.maxMemory,
     min_memory: settings.minMemory,
     java_args: settings.javaArgs,
@@ -112,27 +115,35 @@ export function buildLaunchRequest(
 }
 
 export type LaunchOutcome =
-  // launchId correlates this request with the launcher:diagnostics records, which
-  // is the only way two adjacent attempts can be told apart (spec 0012 §8).
-  | { status: 'launched'; pid: number | undefined; launchId: string }
+  | { status: 'launched'; pid: number | undefined; launchId: string; offlineSnapshot: boolean }
   | { status: 'failed'; error: string };
 
-// launchInstance builds the request and runs it. It never touches React state,
-// so both views keep their own pending/error presentation.
 export async function launchInstance(
   target: LaunchTarget,
-  account: StoredAccount,
-  context: { javaPath: string; settings?: LaunchSettings },
+  identity: LaunchIdentity | null,
+  context: {
+    javaPath: string;
+    settings?: LaunchSettings;
+    handoffId?: string;
+    joinServer?: string;
+    joinPort?: number;
+  },
 ): Promise<LaunchOutcome> {
+  if (!identity || identityGap(identity)) {
+    return { status: 'failed', error: t('play.identityRequired') };
+  }
   try {
     const result = await LaunchGame(buildLaunchRequest(
-      target, account, context.javaPath, context.settings ?? DEFAULT_LAUNCH_SETTINGS,
+      target, identity, context.javaPath, context.settings ?? DEFAULT_LAUNCH_SETTINGS,
+      { handoffId: context.handoffId, joinServer: context.joinServer, joinPort: context.joinPort },
     ));
     if (result.success) {
+      const data = (result.data ?? {}) as { pid?: number; launch_id?: string; offline_snapshot?: boolean };
       return {
         status: 'launched',
-        pid: result.data?.pid as number | undefined,
-        launchId: (result.data?.launch_id as string | undefined) ?? '',
+        pid: data.pid,
+        launchId: data.launch_id ?? '',
+        offlineSnapshot: Boolean(data.offline_snapshot),
       };
     }
     return { status: 'failed', error: result.error || t('play.launchFailed') };
@@ -141,8 +152,6 @@ export async function launchInstance(
   }
 }
 
-// launchContext loads the global launch settings and the stored Java choice for
-// a launch that happens outside the Play page (an instance row).
 export async function loadLaunchContext(): Promise<{ javaPath: string; settings: LaunchSettings }> {
   let javaPath = '';
   try {
@@ -156,8 +165,6 @@ export async function loadLaunchContext(): Promise<{ javaPath: string; settings:
   return { javaPath, settings: await loadGlobalSettings() };
 }
 
-// loadGlobalSettings reads the persisted launch settings, adopting a copy
-// written before the SQLite migration once.
 export async function loadGlobalSettings(): Promise<LaunchSettings> {
   try {
     const result = await GetLauncherConfig();
@@ -173,13 +180,4 @@ export async function loadGlobalSettings(): Promise<LaunchSettings> {
   } catch {
     return DEFAULT_LAUNCH_SETTINGS;
   }
-}
-
-// sessionGap reports why the account cannot launch, or null when it can. The
-// instance library uses it to remember the clicked row and hand the player to
-// the existing login view instead of launching a doomed game (A4).
-export function sessionGap(account: StoredAccount | null): 'missing' | 'expired' | null {
-  if (!account) return 'missing';
-  if (account.authType === 'offline' || (account.authType === 'desktop' && account.owner)) return null;
-  return account.authType === 'microsoft' && account.id ? null : 'expired';
 }

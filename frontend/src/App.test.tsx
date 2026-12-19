@@ -1,51 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
-import { GetDownloadTasks, GetUpdateStatus, RetryDownload } from '../wailsjs/go/main/App';
-import type { ServerDownloadTask } from './downloadQueue';
-
-// serverRow is one download-centre record as GetDownloadTasks returns it.
-function serverRow(overrides: Partial<ServerDownloadTask> = {}): ServerDownloadTask {
-  return {
-    task_id: '1.20.1',
-    kind: 'version',
-    version_id: '1.20.1',
-    name: '1.20.1',
-    stage: 'library',
-    status: 'running',
-    attempt: 1,
-    downloaded: 40,
-    total: 100,
-    error: '',
-    receipts: [],
-    retryable: true,
-    updated_at: Date.now(),
-    ...overrides,
-  };
-}
+import { GetShellSnapshot, GetUpdateStatus, SetActiveGame } from '../wailsjs/go/main/App';
+import type { ShellSnapshot } from './gameShell';
 
 const eventListeners = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
 
-vi.mock('@ha/ui', () => ({
-  Asset: () => null,
-}));
-
-vi.mock('./components/HomeView', () => ({ default: () => 'Home page' }));
-vi.mock('./components/InstanceLibrary', () => ({ default: () => 'Instances page' }));
-vi.mock('./components/VersionManager', () => ({ default: () => 'Versions page' }));
-vi.mock('./components/ProfileView', () => ({ default: () => 'Profile page' }));
-vi.mock('./components/SettingsView', () => ({ default: () => 'Settings page' }));
+vi.mock('@ha/ui', () => ({ Asset: () => null }));
+vi.mock('./components/MinecraftWorkspace', () => ({ default: () => <div>Minecraft workspace</div> }));
+vi.mock('./components/Warfare', () => ({ default: () => <div>RW workspace</div> }));
+vi.mock('./components/ProfileView', () => ({ default: () => <div>Account page</div> }));
+vi.mock('./components/SettingsView', () => ({ default: () => <div>Settings page</div> }));
+vi.mock('./components/LoginView', () => ({ default: () => <div>Login page</div> }));
 vi.mock('./components/HandoffBanner', () => ({ default: () => null }));
-vi.mock('./components/LoginView', () => ({ default: () => 'Login page' }));
-
 vi.mock('./accountStorage', () => ({
-  saveAccount: vi.fn(),
-  restoreLastUsedAccount: vi.fn(async () => ({
-    account: null,
-    needsReLogin: false,
-    storageError: '',
-  })),
-  consumeOfflineRemovedNotice: vi.fn(() => null),
+  getMigrationOutcome: () => ({ done: true, storageError: '' }),
 }));
 
 vi.mock('../wailsjs/go/main/App', () => ({
@@ -57,7 +26,10 @@ vi.mock('../wailsjs/go/main/App', () => ({
   GetDownloadTasks: vi.fn(async () => ({ success: true, data: [] })),
   RetryDownload: vi.fn(async () => ({ success: true })),
   GetLaunchDiagnostics: vi.fn(async () => ({ success: true, data: [] })),
-  CopyLaunchSummary: vi.fn(async () => ({ success: false, error: 'no diagnostic for that launch' })),
+  GetShellSnapshot: vi.fn(),
+  SetActiveGame: vi.fn(async () => ({ success: true })),
+  DesktopLogout: vi.fn(async () => undefined),
+  MinecraftProfiles: vi.fn(async () => ({ profiles: [], selected: '' })),
   GetUpdateStatus: vi.fn(async () => ({
     success: true,
     data: {
@@ -77,7 +49,20 @@ vi.mock('../wailsjs/runtime/runtime', () => ({
   EventsOff: vi.fn((name: string) => eventListeners.delete(name)),
 }));
 
-describe('App download queue', () => {
+function shell(overrides: Partial<ShellSnapshot> = {}): ShellSnapshot {
+  return {
+    active_game: '',
+    minecraft_provider: 'armorial',
+    account: { signed_in: false },
+    games: [
+      { id: 'minecraft', available: true, installed: true, running: false },
+      { id: 'rw', available: true, installed: false, running: false },
+    ],
+    ...overrides,
+  };
+}
+
+describe('App shell workspaces', () => {
   beforeEach(() => {
     eventListeners.clear();
     localStorage.clear();
@@ -87,132 +72,82 @@ describe('App download queue', () => {
         state: 'current', version: '', notes: '', mandatory: false, allowDowngrade: false,
         downloaded: 0, total: 0, error: '',
       },
-    });
+    } as never);
+    vi.mocked(GetShellSnapshot).mockResolvedValue({ success: true, data: shell() } as never);
   });
 
-  it('keeps live download progress visible when switching pages', async () => {
+  it('opens the sole installed game on first use without persisting a preference', async () => {
     render(<App />);
-    // The instance library is the landing view (spec 0012 §5.1); Play is one
-    // navigation click away.
-    expect(await screen.findByText('Instances page')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    expect(screen.getByText('Home page')).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Download queue' })).toBeNull();
-    const onProgress = eventListeners.get('download:progress');
-    expect(onProgress).toBeTypeOf('function');
-
-    act(() => {
-      onProgress?.({
-        version_id: '1.21.4',
-        stage: 'asset',
-        name: 'Minecraft assets',
-        downloaded: 25,
-        total: 100,
-      });
-    });
-    expect(screen.getByLabelText('1.21.4: In progress')).toBeTruthy();
-    expect(screen.getByText('25%')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
-    expect(screen.getByText('Versions page')).toBeTruthy();
-    expect(screen.getByLabelText('1.21.4: In progress')).toBeTruthy();
-    expect(screen.getByText('25%')).toBeTruthy();
+    expect(await screen.findByText('Minecraft workspace')).toBeTruthy();
+    expect(SetActiveGame).not.toHaveBeenCalled();
   });
 
-  it('blocks the launcher behind a mandatory update', async () => {
-    vi.mocked(GetUpdateStatus).mockResolvedValue({
+  it('shows equal game choices when installation state gives no preference', async () => {
+    vi.mocked(GetShellSnapshot).mockResolvedValue({
       success: true,
-      data: {
-        state: 'available', version: 'v1.2.0', notes: 'Security fix', mandatory: true,
-        allowDowngrade: false, downloaded: 0, total: 0, error: '',
-      },
-    });
-
-    render(<App />);
-
-    expect(await screen.findByText('Required update')).toBeTruthy();
-    expect(screen.queryByText('Home page')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Install now' })).toBeTruthy();
-  });
-
-  it('opens the Profile view from primary navigation', async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Profile' }));
-
-    expect(screen.getByText('Profile page')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Profile' })).toBeTruthy();
-  });
-
-  it('restores the session download list on mount', async () => {
-    vi.mocked(GetDownloadTasks).mockResolvedValueOnce({
-      success: true,
-      data: [serverRow({ task_id: 'java-25', kind: 'java', name: 'Temurin Java 25', stage: 'java-download' })],
-    });
-
-    render(<App />);
-
-    expect(await screen.findByLabelText('Java runtime: In progress')).toBeTruthy();
-    expect(screen.getByText('Downloading Java runtime')).toBeTruthy();
-  });
-
-  it('takes the per-file counts from the session list when a task finishes', async () => {
-    render(<App />);
-    await screen.findByText('Instances page');
-    const onProgress = eventListeners.get('download:progress');
-    vi.mocked(GetDownloadTasks).mockResolvedValueOnce({
-      success: true,
-      data: [serverRow({
-        stage: 'completed',
-        status: 'completed',
-        downloaded: 100,
-        total: 100,
-        receipts: [
-          { path: '/a/one.jar', name: 'one.jar', size: 10, hash: 'a'.repeat(40), action: 'downloaded' },
-          { path: '/a/two.jar', name: 'two.jar', size: 10, hash: 'b'.repeat(40), action: 'downloaded' },
-          { path: '/a/three.jar', name: 'three.jar', size: 10, hash: 'c'.repeat(40), action: 'cached' },
-          { path: '/a/four.jar', name: 'four.jar', size: 10, hash: 'd'.repeat(40), action: 'replaced' },
+      data: shell({
+        games: [
+          { id: 'minecraft', available: true, installed: true, running: false },
+          { id: 'rw', available: true, installed: true, running: false },
         ],
-      })],
-    });
+      }),
+    } as never);
+    render(<App />);
+    expect(await screen.findByText('Choose a game')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Minecraft/ }).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByRole('button', { name: /Rusted Warfare/ })).toHaveLength(2);
 
-    act(() => {
-      onProgress?.({ task_id: '1.20.1', version_id: '1.20.1', kind: 'version', stage: 'completed', downloaded: 100, total: 100 });
-    });
-
-    expect(await screen.findByText('2 fetched · 1 reused · 1 replaced')).toBeTruthy();
+    const rwButtons = screen.getAllByRole('button', { name: /Rusted Warfare/ });
+    fireEvent.click(rwButtons[rwButtons.length - 1]);
+    expect(await screen.findByText('RW workspace')).toBeTruthy();
+    await waitFor(() => expect(SetActiveGame).toHaveBeenCalledWith('rw'));
   });
 
-  it('retries a finished task by its task id', async () => {
-    vi.mocked(GetDownloadTasks)
-      .mockResolvedValueOnce({ success: true, data: [serverRow({ stage: 'failed', status: 'failed', error: 'connection reset' })] })
-      // The session accepted the retry, so the row comes back under attempt 2.
-      .mockResolvedValueOnce({ success: true, data: [serverRow({ attempt: 2, error: '' })] });
-
+  it('restores the last deliberately visited workspace even when it needs recovery', async () => {
+    vi.mocked(GetShellSnapshot).mockResolvedValue({
+      success: true,
+      data: shell({
+        active_game: 'rw',
+        games: [
+          { id: 'minecraft', available: true, installed: true, running: false },
+          { id: 'rw', available: true, installed: false, running: false },
+        ],
+      }),
+    } as never);
     render(<App />);
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Retry Version install' }));
-    expect(RetryDownload).toHaveBeenCalledWith('1.20.1');
-    expect(await screen.findByLabelText('Version install: In progress')).toBeTruthy();
-    expect(screen.getByText('Libraries · Attempt 2')).toBeTruthy();
+    expect(await screen.findByText('RW workspace')).toBeTruthy();
   });
 
-  it('does not rewind a retried attempt when the old attempt reports late', async () => {
-    vi.mocked(GetDownloadTasks)
-      .mockResolvedValueOnce({ success: true, data: [serverRow({ attempt: 2 })] })
-      .mockResolvedValueOnce({ success: true, data: [serverRow({ attempt: 2 })] });
-
+  it('keeps both games visible and keeps the download queue across switches', async () => {
     render(<App />);
-    expect(await screen.findByLabelText('Version install: In progress')).toBeTruthy();
-    expect(screen.getByText('Libraries · Attempt 2')).toBeTruthy();
+    expect(await screen.findByText('Minecraft workspace')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Minecraft/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Rusted Warfare/ })).toBeTruthy();
 
     act(() => {
       eventListeners.get('download:progress')?.({
-        task_id: '1.20.1', version_id: '1.20.1', kind: 'version', attempt: 1, stage: 'failed', error: 'stale failure',
+        version_id: '1.21.4', stage: 'asset', name: 'Minecraft assets', downloaded: 25, total: 100,
       });
     });
+    expect(screen.getByLabelText('1.21.4: In progress')).toBeTruthy();
 
-    expect(await screen.findByLabelText('Version install: In progress')).toBeTruthy();
-    expect(screen.getByText('Libraries · Attempt 2')).toBeTruthy();
-    expect(screen.queryByText('stale failure')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Rusted Warfare/ }));
+    expect(await screen.findByText('RW workspace')).toBeTruthy();
+    expect(screen.getByLabelText('1.21.4: In progress')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Minecraft/ })).toBeTruthy();
+  });
+
+  it('updates running state from host game:snapshot events', async () => {
+    render(<App />);
+    expect(await screen.findByText('Minecraft workspace')).toBeTruthy();
+    act(() => {
+      eventListeners.get('game:snapshot')?.(shell({
+        games: [
+          { id: 'minecraft', available: true, installed: true, running: true, version: '1.20.4' },
+          { id: 'rw', available: true, installed: false, running: true },
+        ],
+      }));
+    });
+    expect(await screen.findAllByText('Running')).toHaveLength(2);
   });
 });

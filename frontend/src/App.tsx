@@ -1,25 +1,18 @@
-import { DesktopAccount, DesktopLogout, MinecraftProfiles } from '../wailsjs/go/main/App';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Asset, type AssetId } from '@ha/ui';
 import Warfare from './components/Warfare';
-import HomeView from './components/HomeView';
-import InstanceLibrary from './components/InstanceLibrary';
-import VersionManager from './components/VersionManager';
+import MinecraftWorkspace from './components/MinecraftWorkspace';
 import ProfileView from './components/ProfileView';
 import SettingsView from './components/SettingsView';
 import HandoffBanner from './components/HandoffBanner';
-import LoginView, { LoggedInAccount } from './components/LoginView';
-import {
-  StoredAccount,
-  saveAccount,
-  restoreLastUsedAccount,
-  clearStoredAccounts,
-} from './accountStorage';
-import { isPlayableVersion, type DiskVersion, type InstalledVersion, type HandoffPayload } from './types';
-import { t, initLocale, translateError } from './i18n';
-import type { I18nKey } from './i18n';
-import { launchInstance, loadLaunchContext, sessionGap } from './launch';
-import type { InstanceRow } from './instanceLibrary';
+import LoginView from './components/LoginView';
+import { getMigrationOutcome } from './accountStorage';
+import type { GameId, ShellSnapshot } from './gameShell';
+import { findGame, shortSubject } from './gameShell';
+import type { InstalledVersion, HandoffPayload, DiskVersion } from './types';
+import { isPlayableVersion } from './types';
+import { t } from './i18n';
+import { loadLaunchContext, launchInstance, type LaunchIdentity } from './launch';
 import {
   latestLaunchDiagnostic,
   mergeLaunchDiagnostic,
@@ -38,35 +31,21 @@ import { mergeServerTasks, updateDownloadQueue } from './downloadQueue';
 import type { DownloadProgressEvent, DownloadTask, ServerDownloadTask } from './downloadQueue';
 import { useUpdateStatus } from './useUpdateStatus';
 import {
-  GetPendingHandoff,
-  DismissHandoff,
-  GetInstalledVersions,
-  LaunchGame,
   CancelInstall,
+  DesktopLogout,
+  DismissHandoff,
   GetDownloadTasks,
-  RetryDownload,
+  GetInstalledVersions,
   GetLaunchDiagnostics,
+  GetPendingHandoff,
+  GetShellSnapshot,
+  MinecraftProfiles,
+  RetryDownload,
+  SetActiveGame,
 } from '../wailsjs/go/main/App';
-import { EventsOn, EventsOff } from '../wailsjs/runtime/runtime';
+import { EventsOn } from '../wailsjs/runtime/runtime';
 
-interface NavItem {
-  id: string;
-  labelKey: 'nav.warfare' | 'nav.instances' | 'nav.play' | 'nav.versions' | 'nav.profile' | 'nav.settings';
-  icon: AssetId;
-}
-
-const navItems: NavItem[] = [
-  { id: 'instances', labelKey: 'nav.instances', icon: 'icon-version' },
-  { id: 'home', labelKey: 'nav.play', icon: 'icon-play' },
-  { id: 'versions', labelKey: 'nav.versions', icon: 'icon-settings' },
-  { id: 'warfare', labelKey: 'nav.warfare', icon: 'icon-play' },
-  { id: 'profile', labelKey: 'nav.profile', icon: 'mode-avatar' },
-  { id: 'settings', labelKey: 'nav.settings', icon: 'icon-settings' },
-];
-
-// The catalog follows the browser language at startup: Chinese browsers get
-// zh-CN, everything else stays English (spec 0012 §4).
-initLocale();
+type View = 'workspace' | 'account' | 'settings' | 'login';
 
 const VERSION_STORAGE_KEY = 'selected_version';
 
@@ -81,61 +60,104 @@ function readStoredVersion(): InstalledVersion | null {
   }
 }
 
-export default function App() {
-  // The instance library is the landing view (spec 0012 §5.1); the Play page
-  // stays reachable from the nav rail.
-  const [selectedView, setSelectedView] = useState<string>('instances');
-  const [selectedVersion, setSelectedVersion] = useState<InstalledVersion | null>(readStoredVersion);
-  // Row-scoped launch state: the row whose launch is in flight (double-click
-  // guard), the row remembered across a login detour, and the row to focus
-  // once that login succeeds (spec 0012 §5.1).
-  const [launchingRowKey, setLaunchingRowKey] = useState<string | null>(null);
-  const [pendingRow, setPendingRow] = useState<{ row: InstanceRow; accountKey: string } | null>(null);
-  const [focusRowKey, setFocusRowKey] = useState('');
-  const rowLaunchPending = useRef(false);
-  const [currentAccount, setCurrentAccount] = useState<StoredAccount | null>(null);
-  const [accountsReady, setAccountsReady] = useState(false);
-  const autoAttempt = useRef('');
-  const launchPending = useRef(false);
-  const [showLogin, setShowLogin] = useState(false);
-  const [downloadTasks, setDownloadTasks] = useState<DownloadTask[]>([]);
-  // Launch diagnostics (spec 0012 §8) live here, not in a view: the card must
-  // still show the same summary after the player switches sidebar pages, and the
-  // records are attributed by launch id so two attempts never cross-talk.
-  const [launchDiagnostics, setLaunchDiagnostics] = useState<LaunchDiagnostic[]>([]);
-  const [lastLaunchId, setLastLaunchId] = useState('');
+function GameChooser({ shell, onChoose }: { shell: ShellSnapshot; onChoose: (id: GameId) => void }) {
+  const entries: { id: GameId; labelKey: 'workspace.minecraft' | 'workspace.rw'; icon: AssetId }[] = [
+    { id: 'minecraft', labelKey: 'workspace.minecraft', icon: 'icon-version' },
+    { id: 'rw', labelKey: 'workspace.rw', icon: 'icon-play' },
+  ];
+  return (
+    <div className="space-y-5">
+      <p className="text-sm text-ink-muted">{t('workspace.chooseGameHint')}</p>
+      <div className="grid gap-4 md:grid-cols-2">
+        {entries.map(entry => {
+          const game = findGame(shell, entry.id);
+          const installed = Boolean(game?.installed);
+          return (
+            <button
+              key={entry.id}
+              type="button"
+              onClick={() => onChoose(entry.id)}
+              className="rounded-lg border border-edge bg-panel p-6 text-left transition-colors hover:border-edge-strong"
+            >
+              <span className="flex items-center gap-3">
+                <Asset id={entry.icon} size={24} className="text-accent" />
+                <span className="text-lg font-semibold text-ink">{t(entry.labelKey)}</span>
+              </span>
+              <span className="mt-3 block">
+                <Badge tone={installed ? 'success' : 'neutral'}>
+                  {installed ? t('workspace.game.installed') : t('workspace.game.notInstalled')}
+                </Badge>
+              </span>
+              {game?.running && (
+                <span className="mt-2 block">
+                  <Badge tone="success">{t('workspace.game.running')}</Badge>
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
-  // Match handoff state (INTEROP-SPEC): pending payload, readable
-  // degradation notice, join progress and failure text.
+export default function App() {
+  const [shell, setShell] = useState<ShellSnapshot | null>(null);
+  const [shellError, setShellError] = useState('');
+  const [view, setView] = useState<View>('workspace');
+  const [currentGame, setCurrentGame] = useState<GameId | null>(null);
+  const gameInitialized = useRef(false);
+  const [selectedVersion, setSelectedVersion] = useState<InstalledVersion | null>(readStoredVersion);
   const [handoff, setHandoff] = useState<HandoffPayload | null>(null);
   const [handoffNotice, setHandoffNotice] = useState('');
   const [joiningMatch, setJoiningMatch] = useState(false);
   const [joinError, setJoinError] = useState('');
-
-  const [storageError, setStorageError] = useState('');
-  const [tokenStorageWarning, setTokenStorageWarning] = useState('');
+  const [downloadTasks, setDownloadTasks] = useState<DownloadTask[]>([]);
+  const [launchDiagnostics, setLaunchDiagnostics] = useState<LaunchDiagnostic[]>([]);
+  const [lastLaunchId, setLastLaunchId] = useState('');
+  const [storageError] = useState(() => {
+    const outcome = getMigrationOutcome();
+    return outcome.done ? '' : outcome.storageError;
+  });
   const update = useUpdateStatus();
+  const launchPending = useRef(false);
+  const autoAttempt = useRef('');
 
-  useEffect(() => {
-    // Restore the last-used account. HRPAuth tokens are validated
-    // silently and refreshed when stale; if both fail the login view opens so
-    // the user is prompted to sign in again (PENDING-DECISIONS #11).
-    restoreLastUsedAccount().then(({ account, needsReLogin, storageError: migrationError }) => {
-      setCurrentAccount(account);
-      if (needsReLogin) {
-        setShowLogin(true);
-      }
-      if (migrationError) {
-        setStorageError(migrationError);
-      }
-    }).finally(() => setAccountsReady(true));
-
+  const refreshShell = useCallback(() => {
+    GetShellSnapshot()
+      .then(result => {
+        if (result.success && result.data) {
+          setShell(result.data as ShellSnapshot);
+          setShellError('');
+        } else {
+          setShellError(result.error || t('common.unknownError'));
+        }
+      })
+      .catch(err => setShellError(String(err)));
   }, []);
 
-  // Launch diagnostics (spec 0012 §8): the session diary is re-read on mount so
-  // a reload keeps the last attempt, and every launcher:diagnostics event is
-  // folded in by launch_id. Two rapid launches therefore stay distinguishable
-  // even when their events interleave.
+  useEffect(() => {
+    refreshShell();
+    return EventsOn('game:snapshot', (payload: unknown) => {
+      if (payload && typeof payload === 'object') setShell(payload as ShellSnapshot);
+    });
+  }, [refreshShell]);
+
+  useEffect(() => {
+    if (!shell || gameInitialized.current) return;
+    gameInitialized.current = true;
+    if (shell.active_game === 'minecraft' || shell.active_game === 'rw') {
+      setCurrentGame(shell.active_game);
+      return;
+    }
+    const installed = shell.games.filter(game => game.installed);
+    if (installed.length === 1) {
+      setCurrentGame(installed[0].id);
+    } else {
+      setCurrentGame(null);
+    }
+  }, [shell]);
+
   useEffect(() => {
     GetLaunchDiagnostics()
       .then(result => {
@@ -149,12 +171,6 @@ export default function App() {
     });
   }, []);
 
-  // Keep the queue listener in the app shell so it remains mounted while
-  // page-level views are replaced during navigation.
-  //
-  // The events only carry what a running stage reports; the session list is the
-  // source for the per-file receipts and for tasks that started before this
-  // view mounted, so it is read on mount and after every terminal event.
   const refreshDownloadTasks = useCallback(() => {
     GetDownloadTasks()
       .then(result => {
@@ -174,8 +190,6 @@ export default function App() {
     });
   }, [refreshDownloadTasks]);
 
-  // Re-hydrate a pending handoff (survives reload) and follow backend
-  // lifecycle events (INTEROP-SPEC §6/§7).
   useEffect(() => {
     GetPendingHandoff()
       .then(result => {
@@ -184,14 +198,14 @@ export default function App() {
         }
       })
       .catch(() => {});
-
-    EventsOn('interop:handoff', (payload: { status?: string; handoff?: HandoffPayload; message?: string }) => {
+    return EventsOn('interop:handoff', (payload: { status?: string; handoff?: HandoffPayload; message?: string }) => {
       if (!payload || !payload.status) return;
       if (payload.status === 'pending') {
         if (payload.handoff) {
           setHandoff(payload.handoff);
           setJoinError('');
           setHandoffNotice('');
+          if (payload.handoff.version === 2) setCurrentGame('minecraft');
         }
         return;
       }
@@ -200,51 +214,45 @@ export default function App() {
         setJoinError('');
         return;
       }
-      // gone / pull_timeout / version_mismatch / invalid: readable
-      // degradation, never a silent drop.
       setHandoff(null);
       setJoinError('');
-      if (payload.message) {
-        setHandoffNotice(payload.message);
-      }
+      if (payload.message) setHandoffNotice(payload.message);
     });
-    return () => {
-      EventsOff('interop:handoff');
-    };
   }, []);
 
-  // Launch the pending handoff's match with the given account: pick an
-  // installed version (game_version hint > current selection > first
-  // complete install) and go straight into the match server. Failures keep
-  // the handoff pending so the result is not lost.
-  const joinHandoff = useCallback(async (account: StoredAccount | null) => {
+  const joinHandoff = useCallback(async (owner: string) => {
     if (!handoff || launchPending.current) return;
     const bedWars = handoff.version === 2;
     if (bedWars && Date.parse(handoff.expires_at) <= Date.now()) {
       setJoinError(t('handoff.bedWarsExpired'));
       return;
     }
+    if (!owner) {
+      setView('login');
+      return;
+    }
     launchPending.current = true;
     setJoiningMatch(true);
     setJoinError('');
     try {
-      // A room pins its own Minecraft profile. Resolve it against the live
-      // desktop owner without changing the player's ordinary Play selection.
+      let profileId = '';
       if (bedWars) {
-        const owner = await DesktopAccount();
-        const assigned = handoff.match.profile_uuid?.replace(/-/g, '').toLowerCase();
-        const choices = owner && assigned ? await MinecraftProfiles(owner) : null;
-        const profile = choices?.profiles.find(p => p.id === assigned);
-        if (!profile) {
+        const assigned = handoff.match.profile_uuid?.replace(/-/g, '').toLowerCase() ?? '';
+        const choices = assigned ? await MinecraftProfiles(owner) : null;
+        if (!choices?.profiles.some(profile => profile.id === assigned)) {
           setJoinError(t('handoff.accountMismatch'));
           return;
         }
-        account = { authType: 'desktop', owner, username: profile.name, uuid: profile.id, id: profile.id };
+        profileId = assigned;
+      } else {
+        const choices = await MinecraftProfiles(owner);
+        profileId = choices.selected;
+        if (!profileId) {
+          setJoinError(t('handoff.accountMismatch'));
+          return;
+        }
       }
-      if (!account || account.authType !== 'desktop' || !account.owner) {
-        setShowLogin(true);
-        return;
-      }
+      const identity: LaunchIdentity = { provider: 'armorial', owner, profileId };
       let complete: DiskVersion[] = [];
       try {
         const versionsResult = await GetInstalledVersions();
@@ -252,9 +260,8 @@ export default function App() {
           complete = (versionsResult.data.versions as DiskVersion[]).filter(isPlayableVersion);
         }
       } catch {
-        // fall through: reported as "no version" below
+        // reported below
       }
-
       const hint = handoff.match.join_target.game_version;
       const selectedCopy = selectedVersion && complete.find(v =>
         v.id === selectedVersion.id && (!selectedVersion.gameDir || v.game_dir === selectedVersion.gameDir));
@@ -265,38 +272,27 @@ export default function App() {
         setJoinError(bedWars ? t('handoff.requireVersion', { version: hint ?? '' }) : t('handoff.noVersion'));
         return;
       }
-
-      const result = await LaunchGame({
-        handoff_id: handoff.handoff_id,
-        version_id: chosen.id,
-        version_type: chosen.type,
-        username: account.username,
-        uuid: account.uuid,
-        account_id: account.id,
-        auth_type: account.authType,
-        desktop_owner: account.owner,
-        authlib_jar: '',
-        authlib_meta: '',
-        game_dir: chosen.game_dir ?? '',
-        java_path: '',
-        loader_type: '',
-        loader_version: '',
-        max_memory: 0,
-        min_memory: 0,
-        java_args: '',
-        game_width: 0,
-        game_height: 0,
-        join_server: handoff.match.join_target.host,
-        join_port: handoff.match.join_target.port,
-      });
-
-      if (result.success) {
+      const context = await loadLaunchContext();
+      const outcome = await launchInstance(
+        { id: chosen.id, type: chosen.type, gameDir: chosen.game_dir ?? '' },
+        identity,
+        {
+          javaPath: context.javaPath,
+          settings: context.settings,
+          handoffId: handoff.handoff_id,
+          joinServer: handoff.match.join_target.host,
+          joinPort: handoff.match.join_target.port,
+        },
+      );
+      if (outcome.status === 'launched') {
+        setLastLaunchId(outcome.launchId);
         if (!bedWars) await DismissHandoff().catch(() => {});
         setHandoff(null);
-        setShowLogin(false);
-        setSelectedView('home');
+        setView('workspace');
+        setCurrentGame('minecraft');
+        refreshShell();
       } else {
-        setJoinError(t('handoff.launchFailed', { error: translateError(result.error, 'common.unknownError') }));
+        setJoinError(t('handoff.launchFailed', { error: outcome.error }));
       }
     } catch {
       setJoinError(t('handoff.launchFailed', { error: 'unexpected failure' }));
@@ -304,25 +300,26 @@ export default function App() {
       launchPending.current = false;
       setJoiningMatch(false);
     }
-  }, [handoff, selectedVersion]);
+  }, [handoff, selectedVersion, refreshShell]);
+
+  const owner = shell?.account.signed_in ? shell.account.subject ?? '' : '';
 
   useEffect(() => {
-    if (!accountsReady || handoff?.version !== 2) return;
-    const accountKey = currentAccount?.uuid ?? '';
-    const attempt = [handoff.handoff_id, accountKey, selectedVersion?.id ?? ''].join(':');
+    if (!shell || handoff?.version !== 2) return;
+    const attempt = [handoff.handoff_id, owner, selectedVersion?.id ?? ''].join(':');
     if (autoAttempt.current === attempt) return;
     autoAttempt.current = attempt;
     queueMicrotask(() => {
-      void joinHandoff(currentAccount);
+      void joinHandoff(owner);
     });
-  }, [accountsReady, currentAccount, handoff, joinHandoff, selectedVersion]);
+  }, [shell, owner, handoff, selectedVersion, joinHandoff]);
 
   const handleHandoffJoin = () => {
-    if (!currentAccount && handoff?.version !== 2) {
-      setShowLogin(true);
+    if (!owner) {
+      setView('login');
       return;
     }
-    joinHandoff(currentAccount);
+    void joinHandoff(owner);
   };
 
   const handleHandoffDismiss = () => {
@@ -332,168 +329,57 @@ export default function App() {
     setJoinError('');
   };
 
-  const handleLoginSuccess = async (account: LoggedInAccount) => {
-    const { account: savedAccount, tokenStorageError } = await saveAccount(account);
-    if (tokenStorageError) {
-      setTokenStorageWarning(tokenStorageError);
-    } else {
-      setTokenStorageWarning('');
-    }
-    setCurrentAccount(savedAccount);
-    setShowLogin(false);
-    // A row clicked before the login detour stays in the library; the restore
-    // effect below focuses it instead of jumping to the Play page.
-    if (!pendingRow) setSelectedView('home');
-    // Auto-resume a pending match handoff after login (INTEROP-SPEC §6).
-    if (handoff?.version === 1) {
-      void joinHandoff(savedAccount);
+  const selectGame = (id: GameId) => {
+    setCurrentGame(id);
+    setView('workspace');
+    void SetActiveGame(id).catch(() => undefined);
+  };
+
+  const handleLoginSuccess = () => {
+    refreshShell();
+    setView('workspace');
+    if (!currentGame && shell) {
+      const installed = shell.games.filter(game => game.installed);
+      if (installed.length === 1) setCurrentGame(installed[0].id);
     }
   };
 
-  // The selected version survives restarts (localStorage metadata only).
+  const handleSignOut = async () => {
+    try {
+      await DesktopLogout();
+    } catch {
+      // The Go layer surfaces incomplete cleanup through the shell snapshot.
+    }
+    refreshShell();
+    setView('workspace');
+  };
+
   const handleVersionSelect = (version: InstalledVersion | null) => {
     setSelectedVersion(version);
     try {
-      if (version) {
-        localStorage.setItem(VERSION_STORAGE_KEY, JSON.stringify(version));
-      } else {
-        localStorage.removeItem(VERSION_STORAGE_KEY);
-      }
+      if (version) localStorage.setItem(VERSION_STORAGE_KEY, JSON.stringify(version));
+      else localStorage.removeItem(VERSION_STORAGE_KEY);
     } catch {
       // Storage unavailable: the selection still works for this session.
     }
   };
 
-  // Launch exactly the row that was clicked, through the shared Play-page
-  // launch path (spec 0012 §5.1). Without a usable session the row is
-  // remembered and the existing login view opens; nothing launches until the
-  // player clicks the row again after signing in.
-  const handleLaunchRow = useCallback(async (row: InstanceRow): Promise<boolean> => {
-    if (rowLaunchPending.current) return false;
-    const gap = sessionGap(currentAccount);
-    if (gap || !currentAccount) {
-      // Remember which account owned the click so a later account switch
-      // discards the waiting row instead of launching it.
-      setPendingRow({ row, accountKey: currentAccount?.id ?? '' });
-      setShowLogin(true);
-      return false;
-    }
-    rowLaunchPending.current = true;
-    setLaunchingRowKey(row.key);
-    try {
-      const outcome = await launchInstance(row, currentAccount, await loadLaunchContext());
-      // Remember which attempt this click produced, so the card reports on it.
-      // A request that failed before a process existed has no id; the newest
-      // record of the session is then the right thing to show.
-      setLastLaunchId(outcome.status === 'launched' ? outcome.launchId : '');
-      return outcome.status === 'launched';
-    } finally {
-      rowLaunchPending.current = false;
-      setLaunchingRowKey(null);
-    }
-  }, [currentAccount]);
+  const diagnostic = useMemo(
+    () => pickLaunchDiagnostic(launchDiagnostics, lastLaunchId) ?? latestLaunchDiagnostic(launchDiagnostics),
+    [launchDiagnostics, lastLaunchId],
+  );
 
-  // A restored login only hands control back to the row the player clicked:
-  // focus it, never launch it (spec 0012 §5.1).
-  useEffect(() => {
-    // A handoff keeps its own authorization flow; never steer the view away
-    // from it while a payload is pending.
-    if (showLogin || !pendingRow || handoff) return;
-    // A row remembered for another account is stale once that account is gone.
-    const stillOwned = pendingRow.accountKey === '' || pendingRow.accountKey === currentAccount?.id;
-    setSelectedView('instances');
-    if (stillOwned) setFocusRowKey(pendingRow.row.key);
-    setPendingRow(null);
-  }, [showLogin, pendingRow, currentAccount, handoff]);
-
-  const handleSignOut = async () => {
-    let warning = '';
-    if (currentAccount?.authType === 'desktop') {
-      try { await DesktopLogout(); } catch (err) { warning = String(err); }
-    }
-    await clearStoredAccounts(currentAccount ? [currentAccount.id] : []);
-    setCurrentAccount(null);
-    setTokenStorageWarning(warning);
-    setShowLogin(false);
-    // A pending row belongs to the account that just went away.
-    setPendingRow(null);
-    setFocusRowKey('');
-    setSelectedView('profile');
-  };
-
-  const handleOpenSettings = () => {
-    setSelectedView('settings');
-  };
-
-  const renderView = () => {
-    if (showLogin) {
-      return (
-        <LoginView
-          onLoginSuccess={handleLoginSuccess}
-        />
-      );
-    }
-
-    switch (selectedView) {
-      case 'warfare':
-        return <Warfare onLogout={() => {
-          if (currentAccount?.authType === 'desktop') {
-            setCurrentAccount(null);
-            void clearStoredAccounts();
-          }
-        }} />;
-      case 'instances':
-        return (
-          <InstanceLibrary
-            selectedVersion={selectedVersion}
-            onLaunchRow={handleLaunchRow}
-            onSelectVersion={handleVersionSelect}
-            launchingKey={launchingRowKey}
-            focusKey={focusRowKey}
-            onFocusHandled={() => setFocusRowKey('')}
-            onCreateInstance={() => setSelectedView('versions')}
-            onAddGameFolder={handleOpenSettings}
-            diagnostic={pickLaunchDiagnostic(launchDiagnostics, lastLaunchId) ?? latestLaunchDiagnostic(launchDiagnostics)}
-          />
-        );
-      case 'home':
-        return (
-          <HomeView
-            selectedVersion={selectedVersion}
-            onVersionSelect={handleVersionSelect}
-            currentAccount={currentAccount}
-            onOpenSettings={handleOpenSettings}
-          />
-        );
-      case 'versions':
-        return <VersionManager onSelectVersion={handleVersionSelect} />;
-      case 'profile':
-        return (
-          <ProfileView
-            account={currentAccount}
-            onSignIn={() => setShowLogin(true)}
-            onSignOut={handleSignOut}
-          />
-        );
-      case 'settings':
-        return <SettingsView />;
-      default:
-        return (
-          <HomeView
-            selectedVersion={selectedVersion}
-            onVersionSelect={handleVersionSelect}
-            currentAccount={currentAccount}
-            onOpenSettings={handleOpenSettings}
-          />
-        );
-    }
-  };
-
-  const getCurrentTitle = (): I18nKey => {
-    if (showLogin) return 'login.title';
-    const item = navItems.find(n => n.id === selectedView);
-    return item ? item.labelKey : 'nav.play';
-  };
+  const title = view === 'login'
+    ? t('login.title')
+    : view === 'account'
+      ? t('nav.account')
+      : view === 'settings'
+        ? t('nav.settings')
+        : currentGame === 'minecraft'
+          ? t('workspace.minecraft')
+          : currentGame === 'rw'
+            ? t('workspace.rw')
+            : t('workspace.chooseGame');
 
   const updateDialog = (
     <UpdateDialog
@@ -508,120 +394,171 @@ export default function App() {
   if (update.blocking) {
     return (
       <TooltipProvider>
-        <div className="grid h-screen place-items-center bg-base p-4 text-ink">
-          {updateDialog}
-        </div>
+        <div className="grid h-screen place-items-center bg-base p-4 text-ink">{updateDialog}</div>
       </TooltipProvider>
     );
   }
 
+  const renderView = () => {
+    if (view === 'login') {
+      return <LoginView onLoginSuccess={handleLoginSuccess} />;
+    }
+    if (!shell) {
+      return <p className="text-sm text-ink-muted">{t('workspace.loading')}</p>;
+    }
+    if (view === 'account') {
+      return (
+        <ProfileView
+          shell={shell}
+          onSignIn={() => setView('login')}
+          onSignOut={handleSignOut}
+          onShellRefresh={refreshShell}
+        />
+      );
+    }
+    if (view === 'settings') {
+      return <SettingsView />;
+    }
+    if (currentGame === 'minecraft') {
+      return (
+        <MinecraftWorkspace
+          shell={shell}
+          onSignIn={() => setView('login')}
+          onShellRefresh={refreshShell}
+          selectedVersion={selectedVersion}
+          onSelectVersion={handleVersionSelect}
+          diagnostic={diagnostic}
+          onLaunchId={setLastLaunchId}
+        />
+      );
+    }
+    if (currentGame === 'rw') {
+      return <Warfare shell={shell} onSignIn={() => setView('login')} onShellRefresh={refreshShell} />;
+    }
+    return <GameChooser shell={shell} onChoose={selectGame} />;
+  };
+
+  const gameButton = (id: GameId, labelKey: 'workspace.minecraft' | 'workspace.rw', icon: AssetId) => {
+    const game = shell ? findGame(shell, id) : undefined;
+    const active = view === 'workspace' && currentGame === id;
+    return (
+      <button
+        key={id}
+        type="button"
+        aria-current={active ? 'page' : undefined}
+        onClick={() => selectGame(id)}
+        className={`flex w-full items-center gap-3 rounded-md px-3.5 py-2.5 text-left text-base font-medium transition-colors duration-150 ease-standard ${
+          active ? 'bg-white/7 text-ink' : 'text-ink-muted hover:bg-white/4 hover:text-ink'
+        }`}
+      >
+        <Asset id={icon} size={20} className={active ? 'text-accent' : ''} />
+        <span className="min-w-0 flex-1 truncate">{t(labelKey)}</span>
+        {game?.running
+          ? <Badge tone="success">{t('workspace.game.running')}</Badge>
+          : game?.installed
+            ? <Badge tone="neutral">{t('workspace.game.installed')}</Badge>
+            : <Badge tone="neutral">{t('workspace.game.notInstalled')}</Badge>}
+      </button>
+    );
+  };
+
   return (
     <TooltipProvider>
       <div className="flex h-screen overflow-hidden bg-base text-ink">
-        {/* Persistent sidebar */}
         <aside className="flex w-[248px] shrink-0 flex-col border-r border-edge bg-panel">
-          <div className="px-6 pb-8 pt-8">
+          <div className="px-6 pb-6 pt-8">
             <div className="flex items-center gap-3">
               <Asset id="brand-samuel" size={32} className="text-accent" title="Samuel" />
               <span className="text-base font-semibold text-ink">Samuel</span>
             </div>
           </div>
 
-          <nav className="flex flex-col gap-1.5 px-4" aria-label="Primary">
-            {navItems.map(item => {
-              const active = selectedView === item.id && !showLogin;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => {
-                    setSelectedView(item.id);
-                    setShowLogin(false);
-                    // Leaving the login detour abandons the pending row.
-                    setPendingRow(null);
-                  }}
-                  className={`flex h-10 w-full items-center gap-3 rounded-md px-3.5 text-base font-medium transition-colors duration-150 ease-standard ${
-                    active ? 'bg-white/7 text-ink' : 'text-ink-muted hover:bg-white/4 hover:text-ink'
-                  }`}
-                >
-                  <Asset id={item.icon} size={20} className={active ? 'text-accent' : ''} />
-                  {t(item.labelKey)}
-                </button>
-              );
-            })}
+          <nav className="flex flex-col gap-1.5 px-4" aria-label="Games">
+            {gameButton('minecraft', 'workspace.minecraft', 'icon-version')}
+            {gameButton('rw', 'workspace.rw', 'icon-play')}
+          </nav>
+
+          <nav className="mt-4 flex flex-col gap-1.5 border-t border-edge px-4 pt-4" aria-label="Primary">
+            <button
+              type="button"
+              aria-current={view === 'account' ? 'page' : undefined}
+              onClick={() => { setView('account'); }}
+              className={`flex h-10 w-full items-center gap-3 rounded-md px-3.5 text-base font-medium transition-colors duration-150 ease-standard ${
+                view === 'account' ? 'bg-white/7 text-ink' : 'text-ink-muted hover:bg-white/4 hover:text-ink'
+              }`}
+            >
+              <Asset id="mode-avatar" size={20} className={view === 'account' ? 'text-accent' : ''} />
+              {t('nav.account')}
+            </button>
+            <button
+              type="button"
+              aria-current={view === 'settings' ? 'page' : undefined}
+              onClick={() => { setView('settings'); }}
+              className={`flex h-10 w-full items-center gap-3 rounded-md px-3.5 text-base font-medium transition-colors duration-150 ease-standard ${
+                view === 'settings' ? 'bg-white/7 text-ink' : 'text-ink-muted hover:bg-white/4 hover:text-ink'
+              }`}
+            >
+              <Asset id="icon-settings" size={20} className={view === 'settings' ? 'text-accent' : ''} />
+              {t('nav.settings')}
+            </button>
           </nav>
 
           <DownloadQueue
             tasks={downloadTasks}
             onCancel={taskId => { void CancelInstall(taskId).catch(() => {}); }}
-            onRetry={taskId => {
-              // A refused retry (still running, or no safe request on record) is
-              // reported by the list itself: refresh so the row shows the truth
-              // instead of an optimistic restart.
-              void RetryDownload(taskId).then(refreshDownloadTasks).catch(() => {});
-            }}
+            onRetry={taskId => { void RetryDownload(taskId).then(refreshDownloadTasks).catch(() => {}); }}
             onDismiss={taskId => setDownloadTasks(current => current.filter(task => (task.taskId || task.versionId) !== taskId))}
           />
 
           <div className="mt-auto p-4">
-            {currentAccount ? (
+            {shell?.account.signed_in ? (
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedView('profile');
-                  setShowLogin(false);
-                  setPendingRow(null);
-                }}
+                onClick={() => setView('account')}
                 className="flex w-full items-center gap-3 rounded-md border border-edge bg-raised p-3 text-left transition-colors duration-150 hover:border-edge-strong"
               >
                 <Asset id="mode-avatar" size={36} className="text-ink-muted" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-base font-medium text-ink">
-                    {currentAccount.username}
-                  </span>
-                  <Badge tone="success" className="mt-1">
-                    {currentAccount.authType === 'offline' ? t('profile.offline') : t(currentAccount.authType === 'microsoft' ? 'profile.microsoft' : 'profile.hrpauth')}
-                  </Badge>
+                  <span className="block truncate text-base font-medium text-ink">{t('workspace.accountOwner')}</span>
+                  <span className="block truncate font-mono text-xs text-ink-muted">{shortSubject(shell.account.subject)}</span>
+                  <Badge tone="success" className="mt-1">{t('profile.hrpauth')}</Badge>
                 </span>
               </button>
             ) : (
-              <Button variant="secondary" className="w-full" onClick={() => setShowLogin(true)}>
+              <Button variant="secondary" className="w-full" onClick={() => setView('login')}>
                 {t('nav.signIn')}
               </Button>
             )}
-            {/* Usage-guidelines disclaimer: this product must not appear
-                official or approved (ADR-0008). */}
+            {shell?.account.cleanup_error && (
+              <Callout tone="warning">{t('workspace.accountCleanup', { error: shell.account.cleanup_error })}</Callout>
+            )}
             <p className="mt-3 text-[10px] leading-snug text-ink-faint">{t('app.disclaimer')}</p>
           </div>
         </aside>
 
-        {/* Single-column main content */}
         <main className="flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[980px] px-14 py-12">
             <header className="mb-10">
-              <h1 className="text-display font-semibold tracking-tight text-ink">{t(getCurrentTitle())}</h1>
+              <h1 className="text-display font-semibold tracking-tight text-ink">{title}</h1>
             </header>
             {storageError && (
               <div className="mb-4">
                 <Callout tone="danger">{t('app.storageUnavailable', { error: storageError })}</Callout>
               </div>
             )}
-            {tokenStorageWarning && (
+            {shellError && (
               <div className="mb-4">
-                <Callout tone="warning" onDismiss={() => setTokenStorageWarning('')}>
-                  {t('app.tokenStorageWarning', { error: tokenStorageWarning })}
-                </Callout>
+                <Callout tone="danger" onDismiss={() => setShellError('')}>{shellError}</Callout>
               </div>
             )}
             <HandoffBanner
               handoff={handoff}
               notice={handoffNotice}
-              hasAccount={!!currentAccount}
+              hasAccount={Boolean(owner)}
               joining={joiningMatch}
               error={joinError}
               onJoin={handleHandoffJoin}
-              onLogin={() => setShowLogin(true)}
+              onLogin={() => setView('login')}
               onDismiss={handleHandoffDismiss}
             />
             {renderView()}
