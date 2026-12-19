@@ -12,11 +12,9 @@ projects accommodate this one.
 
 This knowledge base **does not define outward behavior**. Outward behavior of
 the Armorial ecosystem is defined by
-[Armorial Contract](https://github.com/CoreMatch/MC-Contract). As of this writing the
-contract does **not** cover SamuelClient at all (see entry 0003); if a contract
-later covers launcher behavior and an entry here contradicts it, **the contract
-wins and the entry is stale — fix the entry, never the contract**, and surface
-the conflict to the owner.
+[Armorial Contract](https://github.com/CoreMatch/MC-Contract). The [unified launcher spec](https://github.com/CoreMatch/MC-Contract/blob/main/docs/dev/SamuelClient/Unified-Launcher-and-Arena-Session.md)
+governs desktop behavior. Entry 0003 describes the historical coverage gap.
+Follow the contract when an older memo conflicts with it.
 
 ## Format
 
@@ -34,9 +32,9 @@ Each entry is one page in ADR style:
 
 | # | Title | Status |
 |---|-------|--------|
-| [0001](0001-wails-minecraft-launcher-positioning.md) | Wails-based Cross-Platform Minecraft Launcher | accepted |
+| [0001](0001-wails-minecraft-launcher-positioning.md) | Wails-based Cross-Platform Minecraft Launcher | positioning superseded by 0013 |
 | [0002](0002-hrpauth-authentication-flow.md) | Authentication Is HRPAuth-only via authlib-injector | accepted |
-| [0003](0003-zero-contract-coverage.md) | Zero Contract Coverage in MC-Contract | accepted |
+| [0003](0003-zero-contract-coverage.md) | Zero Contract Coverage in MC-Contract | historical |
 | [0004](0004-local-http-boundary.md) | Local HTTP Boundary: Retire Direct Frontend→Gin HTTP in Favor of Wails Bindings | accepted |
 | [0005](0005-frontend-test-framework-evaluation.md) | Frontend Test Framework: Vitest + React Testing Library | accepted |
 | [0006](0006-match-handoff-boundary.md) | Match Handoff Boundary: Loopback Interop Listener Beside the Wails Binding Surface | accepted |
@@ -45,4 +43,5 @@ Each entry is one page in ADR style:
 | [0009](0009-bundled-authlib-injector.md) | authlib-injector Agent Bundled in the Binary | accepted |
 | [0010](0010-portable-data-dir-and-token-fallback.md) | Portable Data Directory and Automatic Keychain-to-File Token Fallback | accepted |
 | [0011](0011-installed-page-loader-management.md) | Manage Game Loaders from Installed Versions | accepted |
-| [0012](0012-instance-library-ten-hour-plan.md) | Instance Library and Installation Experience, Ten-Hour Execution Spec | executed (A/B1/B2/E/F, 2026-12-09; C/D deferred) |
+| [0012](0012-instance-library-ten-hour-plan.md) | Instance Library and Installation Experience, Ten-Hour Execution Spec | executed (A/B1/B2/E/F, 2026-12-09; C/D deferred), landing page superseded by 0013 |
+| [0013](0013-armorial-desktop-launcher.md) | Samuel as the Armorial desktop launcher | accepted |
