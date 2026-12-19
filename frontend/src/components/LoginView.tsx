@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DesktopAccount, DesktopLogin } from '../../wailsjs/go/main/App';
 import { t } from '../i18n';
 import { Button } from '../ui/button';
@@ -13,21 +13,24 @@ interface LoginViewProps {
 export default function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
 
   const signIn = async () => {
     setLoading(true);
     setError('');
     try {
       const subject = await DesktopAccount() || await DesktopLogin();
+      if (!alive.current) return;
       if (!subject) {
         setError(t('login.failedRetry'));
         return;
       }
       onLoginSuccess(subject);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('login.failedRetry'));
+      if (alive.current) setError(err instanceof Error ? err.message : t('login.failedRetry'));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
   };
 
