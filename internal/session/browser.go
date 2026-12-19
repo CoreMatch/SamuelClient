@@ -1,12 +1,14 @@
 package session
 
 import (
+	"HRPMLW/internal/devoverrides"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 	"net"
 	"net/http"
 	"net/url"
@@ -62,7 +64,7 @@ func authorize(ctx context.Context, open func(string)) (map[string]string, error
 			srv.Close()
 		}
 	}()
-	open(fmt.Sprintf("https://auth.mcnb.dev/desktop#samuel.%d.%s.%s", listener.Addr().(*net.TCPAddr).Port, state, challenge))
+	open(fmt.Sprintf("%s/desktop#samuel.%d.%s.%s", devoverrides.URL(ipc.Channel, "SC_AUTH_BASE_URL", "https://auth.mcnb.dev"), listener.Addr().(*net.TCPAddr).Port, state, challenge))
 	select {
 	case code := <-result:
 		if code == "" {
