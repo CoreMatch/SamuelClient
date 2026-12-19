@@ -21,6 +21,7 @@ export PATH="$(go env GOPATH)/bin:$PATH"
 
 # A system install updates through its package manager. The portable build
 # would try to replace a root-owned executable in /usr/bin.
+bash packaging/build-rw.sh
 mkdir -p frontend/dist
 touch frontend/dist/.gitkeep
 wails generate module

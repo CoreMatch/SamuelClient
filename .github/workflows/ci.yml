@@ -150,13 +150,18 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config openjdk-17-jdk-headless
 
       - name: Download built frontend
         uses: actions/download-artifact@v7
         with:
           name: samuel-client-frontend
           path: frontend/dist
+
+      - name: Build bundled RW injector
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: bash packaging/build-rw.sh
 
       - name: Build desktop app
         env:

@@ -25,6 +25,7 @@ go_bin="${go_bin:-$(go env GOPATH)/bin}"
 
 npm ci --prefix ha-ui
 npm ci --prefix frontend
+bash packaging/build-rw.sh
 
 # Wails compiles the Go module to generate bindings before building the frontend.
 mkdir -p frontend/dist

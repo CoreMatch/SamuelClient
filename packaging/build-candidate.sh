@@ -21,6 +21,9 @@ go install "github.com/wailsapp/wails/v2/cmd/wails@$wails_version"
 go_bin="$(go env GOBIN)"
 go_bin="${go_bin:-$(go env GOPATH)/bin}"
 
+if [[ $format == deb ]]; then
+    bash packaging/build-rw.sh
+fi
 mkdir -p frontend/dist
 touch frontend/dist/.gitkeep
 "$go_bin/wails" generate module
