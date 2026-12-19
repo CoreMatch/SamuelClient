@@ -21,6 +21,9 @@ import (
 	"sync"
 	"time"
 
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
+
+	"HRPMLW/internal/devoverrides"
 	"HRPMLW/internal/models"
 	"HRPMLW/internal/repository"
 )
@@ -57,7 +60,7 @@ type AuthService struct {
 // the base URL carries that prefix. Pointing at the core root instead would
 // 404 on /authserver/* (the core serves those routes only under the relay
 // prefix).
-var HRPAuthBaseURL = "https://ha.mcnb.dev/yggdrasil-api"
+var HRPAuthBaseURL = devoverrides.URL(ipc.Channel, "SC_HRPAUTH_BASE_URL", "https://ha.mcnb.dev/yggdrasil-api")
 
 // IsHRPAuthAccount reports whether an account type is the HRPAuth flavor.
 // The legacy "authlib-injector" value (pre-migration stored accounts) is

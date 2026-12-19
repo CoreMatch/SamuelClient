@@ -1,11 +1,13 @@
 package session
 
 import (
+	"HRPMLW/internal/devoverrides"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -28,8 +30,9 @@ type Client struct {
 }
 
 func New(dir string) *Client {
+	issuer := devoverrides.URL(ipc.Channel, "SC_ISSUER_URL", "https://ha.mcnb.dev")
 	return &Client{
-		store: Store{DataDir: dir, Issuer: "https://ha.mcnb.dev", ClientID: "samuel-desktop"},
+		store: Store{DataDir: dir, Issuer: issuer, ClientID: "samuel-desktop"},
 		http:  &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
