@@ -56,6 +56,7 @@ vi.mock('../wailsjs/runtime/runtime', () => ({
 const shell: ShellSnapshot = {
   active_game: 'minecraft',
   minecraft_provider: 'armorial',
+  microsoft_available: true,
   account: { signed_in: true, subject: 'subject' },
   games: [
     { id: 'minecraft', available: true, installed: true, running: false },

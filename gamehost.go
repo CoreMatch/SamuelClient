@@ -11,6 +11,8 @@ import (
 	"HRPMLW/internal/models"
 	"HRPMLW/internal/repository"
 	"HRPMLW/internal/session"
+
+	ipc "github.com/CoreMatch/SamuelClient/desktopipc"
 )
 
 const (
@@ -68,11 +70,17 @@ type AccountSnapshot struct {
 // ShellSnapshot is published by the host and restored after navigation or a
 // WebView reload.
 type ShellSnapshot struct {
-	ActiveGame        string          `json:"active_game,omitempty"`
-	MinecraftProvider string          `json:"minecraft_provider"`
-	Games             []GameSnapshot  `json:"games"`
-	Account           AccountSnapshot `json:"account"`
+	ActiveGame         string          `json:"active_game,omitempty"`
+	MinecraftProvider  string          `json:"minecraft_provider"`
+	MicrosoftAvailable bool            `json:"microsoft_available"`
+	Games              []GameSnapshot  `json:"games"`
+	Account            AccountSnapshot `json:"account"`
 }
+
+// microsoftLoginAvailable gates the independent Microsoft identity entry. The
+// public release hides it until real Azure credentials are configured;
+// development builds keep it for local mock testing.
+var microsoftLoginAvailable = ipc.Channel == "development"
 
 func getSetting(key string) string {
 	if database.GetDB() == nil {
@@ -125,7 +133,7 @@ func (a *App) clearMicrosoftAccount() {
 
 func (a *App) minecraftProvider() string {
 	provider := getSetting(settingMinecraftProvider)
-	if provider != "microsoft" {
+	if provider != "microsoft" || !microsoftLoginAvailable {
 		return "armorial"
 	}
 	return provider
@@ -133,8 +141,9 @@ func (a *App) minecraftProvider() string {
 
 func (a *App) shellSnapshot() ShellSnapshot {
 	snap := ShellSnapshot{
-		ActiveGame:        getSetting(settingActiveGame),
-		MinecraftProvider: a.minecraftProvider(),
+		ActiveGame:         getSetting(settingActiveGame),
+		MinecraftProvider:  a.minecraftProvider(),
+		MicrosoftAvailable: microsoftLoginAvailable,
 	}
 	if snap.ActiveGame != gameMinecraft && snap.ActiveGame != gameRW {
 		snap.ActiveGame = ""
@@ -320,6 +329,9 @@ func (a *App) SetActiveGame(gameID string) *models.ApiResponse {
 func (a *App) SetMinecraftProvider(provider string) *models.ApiResponse {
 	if provider != "armorial" && provider != "microsoft" {
 		return &models.ApiResponse{Success: false, Error: "unknown Minecraft provider"}
+	}
+	if provider == "microsoft" && !microsoftLoginAvailable {
+		return &models.ApiResponse{Success: false, Error: "Microsoft 登录在当前版本不可用"}
 	}
 	if err := setSetting(settingMinecraftProvider, provider, "string", "Selected Minecraft identity provider"); err != nil {
 		return &models.ApiResponse{Success: false, Error: err.Error()}

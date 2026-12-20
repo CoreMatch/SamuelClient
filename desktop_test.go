@@ -6,6 +6,32 @@ import (
 	"HRPMLW/internal/games/minecraft"
 )
 
+func TestReleaseShellHidesMicrosoftEntry(t *testing.T) {
+	old := microsoftLoginAvailable
+	t.Cleanup(func() { microsoftLoginAvailable = old })
+	microsoftLoginAvailable = false
+	app := newTestApp()
+
+	snap := app.shellSnapshot()
+	if snap.MicrosoftAvailable {
+		t.Fatal("MicrosoftAvailable = true, want false in release")
+	}
+	if snap.MinecraftProvider != "armorial" {
+		t.Fatalf("MinecraftProvider = %q, want armorial", snap.MinecraftProvider)
+	}
+	if res := app.SetMinecraftProvider("microsoft"); res.Success {
+		t.Fatal("SetMinecraftProvider(microsoft) succeeded while hidden")
+	}
+	if res := app.MicrosoftBeginDeviceCode(); res.Success {
+		t.Fatal("MicrosoftBeginDeviceCode succeeded while hidden")
+	}
+
+	microsoftLoginAvailable = true
+	if !app.shellSnapshot().MicrosoftAvailable {
+		t.Fatal("MicrosoftAvailable = false, want true in development")
+	}
+}
+
 func TestChooseMinecraftProfile(t *testing.T) {
 	profiles := []minecraft.Profile{
 		{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Name: "Primary", Default: true},

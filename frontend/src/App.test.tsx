@@ -53,6 +53,7 @@ function shell(overrides: Partial<ShellSnapshot> = {}): ShellSnapshot {
   return {
     active_game: '',
     minecraft_provider: 'armorial',
+    microsoft_available: true,
     account: { signed_in: false },
     games: [
       { id: 'minecraft', available: true, installed: true, running: false },

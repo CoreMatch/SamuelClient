@@ -41,6 +41,7 @@ export interface AccountSnapshot {
 export interface ShellSnapshot {
   active_game?: GameId | '';
   minecraft_provider: MinecraftProvider;
+  microsoft_available: boolean;
   games: GameSnapshot[];
   account: AccountSnapshot;
 }

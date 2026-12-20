@@ -571,6 +571,9 @@ func (a *App) DeleteProfileTexture(yggdrasilAccessToken, profileID, textureType 
 
 // Only the user-visible challenge and an opaque operation ID cross the bridge.
 func (a *App) MicrosoftBeginDeviceCode() *models.ApiResponse {
+	if !microsoftLoginAvailable {
+		return &models.ApiResponse{Error: "Microsoft 登录在当前版本不可用"}
+	}
 	dc, err := a.microsoftService.StartDeviceCode()
 	if err != nil {
 		return &models.ApiResponse{Error: "Microsoft sign-in unavailable"}
@@ -596,6 +599,9 @@ func (a *App) MicrosoftCancel(flow string) {
 
 func (a *App) MicrosoftCompleteDeviceCode(flow string) *models.ApiResponse {
 	failed := &models.ApiResponse{Error: "Microsoft sign-in failed"}
+	if !microsoftLoginAvailable {
+		return failed
+	}
 	a.microsoftMu.Lock()
 	if flow == "" || flow != a.msFlow || a.msDevice == nil {
 		a.microsoftMu.Unlock()

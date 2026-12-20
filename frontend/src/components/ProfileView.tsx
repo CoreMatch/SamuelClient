@@ -318,31 +318,33 @@ export default function ProfileView({ shell, onSignIn, onSignOut, onShellRefresh
                 {t('profile.signOut')}
               </Button>
             </div>
-            <dl className="mt-6 grid gap-4 border-t border-edge pt-5 sm:grid-cols-2">
-              <div>
-                <dt className="text-xs font-medium uppercase tracking-wide text-ink-faint">{t('profile.microsoftSection')}</dt>
-                <dd className="mt-1 text-sm text-ink">
-                  {microsoft ? microsoft.username : t('profile.noMicrosoft')}
-                </dd>
-              </div>
-              <div className="flex items-end">
-                {microsoft && (
-                  <Button
-                    variant="ghost"
-                    loading={busy === 'microsoft'}
-                    onClick={() => {
-                      setBusy('microsoft');
-                      void MicrosoftSignOut().finally(() => {
-                        setBusy(null);
-                        onShellRefresh();
-                      });
-                    }}
-                  >
-                    {t('profile.microsoftSignOut')}
-                  </Button>
-                )}
-              </div>
-            </dl>
+            {shell.microsoft_available && (
+              <dl className="mt-6 grid gap-4 border-t border-edge pt-5 sm:grid-cols-2">
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-ink-faint">{t('profile.microsoftSection')}</dt>
+                  <dd className="mt-1 text-sm text-ink">
+                    {microsoft ? microsoft.username : t('profile.noMicrosoft')}
+                  </dd>
+                </div>
+                <div className="flex items-end">
+                  {microsoft && (
+                    <Button
+                      variant="ghost"
+                      loading={busy === 'microsoft'}
+                      onClick={() => {
+                        setBusy('microsoft');
+                        void MicrosoftSignOut().finally(() => {
+                          setBusy(null);
+                          onShellRefresh();
+                        });
+                      }}
+                    >
+                      {t('profile.microsoftSignOut')}
+                    </Button>
+                  )}
+                </div>
+              </dl>
+            )}
           </div>
           {previewSkin || previewCape || fallbackSkin || fallbackCape ? (
             <Suspense fallback={(

@@ -172,7 +172,8 @@ export default function MinecraftWorkspace({
   const [showLogs, setShowLogs] = useState(false);
 
   const owner = shell.account.signed_in ? shell.account.subject ?? '' : '';
-  const provider = shell.minecraft_provider === 'microsoft' ? 'microsoft' : 'armorial';
+  const microsoftAvailable = shell.microsoft_available;
+  const provider = microsoftAvailable && shell.minecraft_provider === 'microsoft' ? 'microsoft' : 'armorial';
   const microsoft = shell.account.microsoft ?? null;
   const game = shell.games.find(item => item.id === 'minecraft');
   const currentVersion = useMemo(() => {
@@ -377,14 +378,16 @@ export default function MinecraftWorkspace({
         >
           {t('workspace.provider.armorial')}
         </Button>
-        <Button
-          size="sm"
-          variant={provider === 'microsoft' ? 'primary' : 'secondary'}
-          aria-pressed={provider === 'microsoft'}
-          onClick={() => void chooseProvider('microsoft')}
-        >
-          {t('workspace.provider.microsoft')}
-        </Button>
+        {microsoftAvailable && (
+          <Button
+            size="sm"
+            variant={provider === 'microsoft' ? 'primary' : 'secondary'}
+            aria-pressed={provider === 'microsoft'}
+            onClick={() => void chooseProvider('microsoft')}
+          >
+            {t('workspace.provider.microsoft')}
+          </Button>
+        )}
       </div>
       {provider === 'armorial' ? (
         !owner ? (

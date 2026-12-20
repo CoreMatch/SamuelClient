@@ -26,6 +26,7 @@ const mockDeleteTexture = vi.mocked(DeleteProfileTexture);
 const profileID = '0123456789abcdef0123456789abcdef';
 const shell: ShellSnapshot = {
   minecraft_provider: 'armorial',
+  microsoft_available: true,
   games: [],
   account: {
     signed_in: true,
@@ -79,6 +80,18 @@ describe('ProfileView', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Sign out Microsoft' }));
     await waitFor(() => expect(MicrosoftSignOut).toHaveBeenCalled());
     expect(refresh).toHaveBeenCalled();
+  });
+
+  it('hides the Microsoft identity section when the build does not offer it', async () => {
+    render(<ProfileView
+      shell={{ ...shell, microsoft_available: false }}
+      onSignIn={vi.fn()}
+      onSignOut={vi.fn()}
+      onShellRefresh={vi.fn()}
+    />);
+    expect(await screen.findByRole('heading', { name: 'Armorial account' })).toBeTruthy();
+    expect(screen.queryByText('Microsoft sign-in')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign out Microsoft' })).toBeNull();
   });
 
   it('confirms and removes the active cape through Yggdrasil', async () => {

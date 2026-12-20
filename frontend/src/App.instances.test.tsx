@@ -66,6 +66,7 @@ const assignedProfile = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const shell: ShellSnapshot = {
   active_game: 'rw',
   minecraft_provider: 'armorial',
+  microsoft_available: true,
   account: { signed_in: true, subject: owner },
   games: [
     { id: 'minecraft', available: true, installed: true, running: false },
