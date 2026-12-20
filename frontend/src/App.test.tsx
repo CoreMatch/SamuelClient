@@ -29,7 +29,7 @@ vi.mock('../wailsjs/go/main/App', () => ({
   GetShellSnapshot: vi.fn(),
   SetActiveGame: vi.fn(async () => ({ success: true })),
   DesktopLogout: vi.fn(async () => undefined),
-  MinecraftProfiles: vi.fn(async () => ({ profiles: [], selected: '' })),
+  MinecraftProfiles: vi.fn(async () => ({ profiles: [], selected: '', persisted: true })),
   GetUpdateStatus: vi.fn(async () => ({
     success: true,
     data: {

@@ -247,6 +247,19 @@ export default function MinecraftWorkspace({
     return () => { EventsOff('launcher:log'); };
   }, []);
 
+  const applyChoices = useCallback((ownerArg: string, result: { profiles: ProfileChoice[]; selected?: string; persisted?: boolean }) => {
+    setProfiles(result.profiles);
+    const target = result.selected || '';
+    setProfileId(target);
+    if (target && result.profiles.length > 0 && !result.persisted) {
+      // The derived default selection becomes the persisted selection so the
+      // shell snapshot, Arena handoff and offline snapshot agree.
+      void SelectMinecraftProfile(ownerArg, target)
+        .then(() => onShellRefresh())
+        .catch(() => undefined);
+    }
+  }, [onShellRefresh]);
+
   useEffect(() => {
     if (provider !== 'armorial' || !owner) {
       setProfiles([]);
@@ -259,8 +272,7 @@ export default function MinecraftWorkspace({
     MinecraftProfiles(owner)
       .then(result => {
         if (cancelled) return;
-        setProfiles(result.profiles);
-        setProfileId(result.selected || '');
+        applyChoices(owner, result);
       })
       .catch(err => {
         if (!cancelled) setProfilesError(String(err));
@@ -269,7 +281,7 @@ export default function MinecraftWorkspace({
         if (!cancelled) setProfilesLoading(false);
       });
     return () => { cancelled = true; };
-  }, [provider, owner]);
+  }, [provider, owner, applyChoices]);
 
   useEffect(() => {
     if (!selectedVersion && versions.length > 0) onSelectVersion(versions[0]);
@@ -398,7 +410,7 @@ export default function MinecraftWorkspace({
               if (!owner) return;
               setProfilesLoading(true);
               MinecraftProfiles(owner)
-                .then(result => { setProfiles(result.profiles); setProfileId(result.selected || ''); })
+                .then(result => applyChoices(owner, result))
                 .catch(err => setProfilesError(String(err)))
                 .finally(() => setProfilesLoading(false));
             }}>

@@ -452,12 +452,14 @@ export default function App() {
         }`}
       >
         <Asset id={icon} size={20} className={active ? 'text-accent' : ''} />
-        <span className="min-w-0 flex-1 truncate">{t(labelKey)}</span>
-        {game?.running
-          ? <Badge tone="success">{t('workspace.game.running')}</Badge>
-          : game?.installed
-            ? <Badge tone="neutral">{t('workspace.game.installed')}</Badge>
-            : <Badge tone="neutral">{t('workspace.game.notInstalled')}</Badge>}
+        <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
+          <span className="max-w-full truncate">{t(labelKey)}</span>
+          {game?.running
+            ? <Badge tone="success">{t('workspace.game.running')}</Badge>
+            : game?.installed
+              ? <Badge tone="neutral">{t('workspace.game.installed')}</Badge>
+              : <Badge tone="neutral">{t('workspace.game.notInstalled')}</Badge>}
+        </span>
       </button>
     );
   };
