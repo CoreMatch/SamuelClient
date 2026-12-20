@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"HRPMLW/internal/games/rw/game"
 	"HRPMLW/internal/session"
@@ -33,11 +34,67 @@ type Profile struct {
 	Name     string `json:"name"`
 	Default  bool   `json:"is_default"`
 	Eligible bool   `json:"eligible"`
+	// ServerEligible is the issuer's eligibility verdict when the issuer
+	// advertises lossless_profile_names_v1. Older issuers omit it and the
+	// shared local validator supplies the verdict.
+	ServerEligible *bool  `json:"-"`
+	ServerIssue    string `json:"-"`
 }
 
+// eligible mirrors the build 176 multiplayer input transformation and
+// registration sanitizer. A name is accepted only when both leave it
+// unchanged and it measures 2 through 20 UTF-16 code units.
 func eligible(name string) bool {
+	return nameIssue(name) == ""
+}
+
+func nameIssue(name string) string {
+	if !utf8.ValidString(name) {
+		return "invalid_character"
+	}
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return "control_character"
+	}
+	if strings.TrimSpace(name) != name {
+		return "edge_whitespace"
+	}
+	if strings.Contains(name, " ") {
+		return "space"
+	}
+	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-") || strings.HasPrefix(name, "_") {
+		return "leading_punctuation"
+	}
 	length := len(utf16.Encode([]rune(name)))
-	return length >= 2 && length <= 20 && strings.TrimSpace(name) == name && !strings.Contains(name, " ") && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "-") && strings.IndexFunc(name, unicode.IsControl) < 0
+	if length < 2 {
+		return "too_short"
+	}
+	if length > 20 {
+		return "too_long"
+	}
+	return ""
+}
+
+type rawProfile struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Default  bool   `json:"is_default"`
+	Eligible *bool  `json:"eligible"`
+	Issue    string `json:"name_issue"`
+}
+
+func failureFromBody(status int, body []byte) error {
+	var env struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &env) == nil {
+		switch env.Code {
+		case "rw_profile_rename_required":
+			return errors.New("该角色名不兼容铁锈战争 build 176，请先重命名后再启动。")
+		case "rw_selection_invalid":
+			return errors.New("目标已不可用，请刷新后重新选择。")
+		}
+	}
+	return fmt.Errorf("Gyllir request failed (HTTP %d)", status)
 }
 
 func request(ctx context.Context, method, path, access string, input, out any) error {
@@ -64,10 +121,14 @@ func request(ctx context.Context, method, path, access string, input, out any) e
 		Success bool
 		Data    json.RawMessage
 	}
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("Gyllir request failed (HTTP %d)", resp.StatusCode)
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	if readErr != nil {
+		return invalid
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&env) != nil || !env.Success {
+	if resp.StatusCode != 200 {
+		return failureFromBody(resp.StatusCode, raw)
+	}
+	if json.Unmarshal(raw, &env) != nil || !env.Success {
 		return invalid
 	}
 	if out != nil && json.Unmarshal(env.Data, out) != nil {
@@ -81,7 +142,7 @@ func Profiles(ctx context.Context, auth *session.Client, subject string) ([]Prof
 	if err != nil {
 		return nil, err
 	}
-	var response struct{ Profiles []Profile }
+	var response struct{ Profiles []rawProfile }
 	if err = request(ctx, "GET", "profiles", grant.Access, nil, &response); err != nil {
 		return nil, err
 	}
@@ -89,19 +150,29 @@ func Profiles(ctx context.Context, auth *session.Client, subject string) ([]Prof
 		return nil, invalid
 	}
 	seen := map[string]bool{}
-	for i, p := range response.Profiles {
+	profiles := make([]Profile, 0, len(response.Profiles))
+	for _, p := range response.Profiles {
 		if !idPattern.MatchString(p.ID) || seen[p.ID] || p.ID == strings.Repeat("0", 32) {
 			return nil, invalid
 		}
 		seen[p.ID] = true
-		response.Profiles[i].Eligible = eligible(p.Name)
+		ok := eligible(p.Name)
+		issue := nameIssue(p.Name)
+		if p.Eligible != nil {
+			ok = *p.Eligible
+		}
+		if p.Issue != "" {
+			issue = p.Issue
+		}
+		profiles = append(profiles, Profile{ID: p.ID, Name: p.Name, Default: p.Default,
+			Eligible: ok, ServerEligible: p.Eligible, ServerIssue: issue})
 	}
-	return response.Profiles, nil
+	return profiles, nil
 }
 
 func SaveProfile(ctx context.Context, auth *session.Client, subject, id, name string) (string, error) {
 	if !eligible(name) {
-		return "", errors.New("角色名须为 2 至 20 个 UTF-16 单位，不能含空格或以点、连字符开头。")
+		return "", errors.New("角色名须为 2 至 20 个 UTF-16 单位，不能含空格、控制字符或以点、连字符、下划线开头。")
 	}
 	method, path := "POST", "profiles"
 	if id != "" {
@@ -149,12 +220,20 @@ func launchOnline(ctx context.Context, auth *session.Client, subject, id string,
 		return err
 	}
 	var selected Profile
+	renameRequired := false
 	for _, p := range list {
-		if p.ID == id && p.Eligible {
-			selected = p
+		if p.ID == id {
+			if p.Eligible {
+				selected = p
+			} else {
+				renameRequired = true
+			}
 		}
 	}
 	if selected.ID == "" {
+		if renameRequired {
+			return errors.New("该角色名不兼容铁锈战争 build 176，请先重命名后再启动。")
+		}
 		return errors.New("请选择有效的铁锈战争角色。")
 	}
 	grant, err := auth.Exchange(ctx, subject, root, "rw.launch", "")
