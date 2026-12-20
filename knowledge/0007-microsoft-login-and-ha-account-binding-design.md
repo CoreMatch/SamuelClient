@@ -14,6 +14,12 @@
 > keychain (`StoreMicrosoftAccountTokens`). Every endpoint base is a swappable
 > var defaulting to the mock; when the Azure application passes review only
 > those values change, never the code path.
+>
+> **Release note (2026-12-20)**: `v0.4.0` release builds hide the independent
+> Microsoft identity entry because no real Azure client id is configured.
+> `microsoftLoginAvailable` is true only for `ipc.Channel == "development"`,
+> which keeps the mock flow testable (`9f40c47`). The entry returns once
+> production Azure credentials exist.
 
 ## Context
 

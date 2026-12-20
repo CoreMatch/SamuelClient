@@ -1,6 +1,6 @@
 # ADR-0013 — Samuel as the Armorial desktop launcher
 
-**Status** Accepted as product direction on 2026-12-19. Implementation and release acceptance remain open.
+**Status** Accepted as product direction on 2026-12-19. Released as SamuelClient v0.4.0 and MatchCore Arena Client v0.1.0 on 2026-12-20.
 
 ## Context
 
@@ -35,3 +35,4 @@ At SamuelClient `83bdc99` before implementation:
 - `app.go:32-51 @ 83bdc99` shows the host's direct Minecraft dependencies.
 - Owner clarification on 2026-12-19, recorded in MC-Contract `6032ce9`.
 - [Unified launcher and Arena desktop session](https://github.com/CoreMatch/MC-Contract/blob/main/docs/dev/SamuelClient/Unified-Launcher-and-Arena-Session.md) [xref]
+- Release acceptance record for v0.4.0 and v0.1.0 in [MC-Contract `2de8513`](https://github.com/CoreMatch/MC-Contract/commit/2de8513)

@@ -44,4 +44,4 @@ Each entry is one page in ADR style:
 | [0010](0010-portable-data-dir-and-token-fallback.md) | Portable Data Directory and Automatic Keychain-to-File Token Fallback | accepted |
 | [0011](0011-installed-page-loader-management.md) | Manage Game Loaders from Installed Versions | accepted |
 | [0012](0012-instance-library-ten-hour-plan.md) | Instance Library and Installation Experience, Ten-Hour Execution Spec | executed (A/B1/B2/E/F, 2026-12-09; C/D deferred), landing page superseded by 0013 |
-| [0013](0013-armorial-desktop-launcher.md) | Samuel as the Armorial desktop launcher | accepted |
+| [0013](0013-armorial-desktop-launcher.md) | Samuel as the Armorial desktop launcher | accepted; released 2026-12-20 |
