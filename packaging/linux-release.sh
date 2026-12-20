@@ -15,6 +15,11 @@ trap 'rm -rf "$work"' EXIT
 version=$(tr -d '[:space:]' < VERSION)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 key=${HA_PEER_KEY:-$HOME/.local/share/ha-release/peer-release}
+rpm_gnupg=${HA_RPM_GNUPGHOME:-$HOME/.local/share/ha-release/rpm-gnupg}
+rpm_key_name=${HA_RPM_GPG_NAME:-Armorial Release Signing}
+command -v rpmsign >/dev/null || { echo "rpmsign is required to sign RPM packages" >&2; exit 1; }
+gpg --homedir "$rpm_gnupg" --list-secret-keys "$rpm_key_name" >/dev/null 2>&1 \
+  || { echo "RPM signing key not found in $rpm_gnupg" >&2; exit 1; }
 export PATH="$(go env GOPATH)/bin:$PATH"
 (cd desktopipc && go build -o "$work/signpeer" ./cmd/signpeer)
 "$work/signpeer" --verify "$arena" MatchCoreArena "v$arena_version" linux-amd64
@@ -49,6 +54,11 @@ package_rpm() {
   local packages=("$top"/RPMS/*/"$name"-*.rpm)
   [[ ${#packages[@]} == 1 ]]
   rpm2cpio "${packages[0]}" | cpio -i --quiet --to-stdout "./usr/bin/$name" | cmp - "$image"
+  rpmsign \
+    --define "_gpg_path $rpm_gnupg" \
+    --define "_gpg_name $rpm_key_name" \
+    --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase ''" \
+    --addsign "${packages[0]}"
   cp "${packages[0]}" "$out/"
 }
 package_rpm "$repo" samuel-client "$sc" "$version"
@@ -60,4 +70,11 @@ PACKAGE_VERSION=$version PACKAGE_RELEASE=1 nfpm package --config "$work/deb.yaml
 member=$(ar t "$deb" | grep '^data\.tar\.')
 ar p "$deb" "$member" > "$work/$member"
 tar -xOf "$work/$member" --wildcards '*/bin/samuel-client' | cmp - "$sc"
-(cd "$out" && sha256sum ./*.rpm ./*.deb > SHA256SUMS && sha256sum -c SHA256SUMS)
+gpg --homedir "$rpm_gnupg" --armor --export "$rpm_key_name" > "$out/RPM-GPG-KEY-corematch.asc"
+verify_db="$work/rpmdb"
+mkdir -p "$verify_db"
+rpm --dbpath "$verify_db" --import "$out/RPM-GPG-KEY-corematch.asc"
+for package in "$out"/*.rpm; do
+  rpmkeys --dbpath "$verify_db" --checksig "$package"
+done
+(cd "$out" && sha256sum ./*.rpm ./*.deb ./*.asc > SHA256SUMS && sha256sum -c SHA256SUMS)
