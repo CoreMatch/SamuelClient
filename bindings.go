@@ -1182,7 +1182,9 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 			if launchCtx.Err() != nil {
 				return preparingFail("启动已取消")
 			}
-			if a.desktop.ProbeCore(launchCtx) != session.Unreachable {
+			// BedWars and other server-directed launches always need live
+			// authorization; a local snapshot never grants admission.
+			if req.HandoffID != "" || a.desktop.ProbeCore(launchCtx) != session.Unreachable {
 				return preparingFail(liveErr.Error())
 			}
 			snap, snapErr := a.loadOfflineSnapshot(req.Owner, profileID)
@@ -1286,7 +1288,7 @@ func (a *App) LaunchGame(req LaunchGameRequest) *models.ApiResponse {
 			a.profileMu.Unlock()
 			return preparingFail("Armorial 登录状态已更改")
 		}
-		if req.HandoffID == "" && normalizeProfileID(getSetting(minecraftKey(req.Owner))) != profileID {
+		if saved := normalizeProfileID(getSetting(minecraftKey(req.Owner))); req.HandoffID == "" && saved != "" && saved != profileID {
 			a.profileMu.Unlock()
 			return preparingFail("Minecraft 角色选择已更改，请重试")
 		}

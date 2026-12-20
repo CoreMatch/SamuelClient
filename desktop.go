@@ -133,8 +133,10 @@ func (a *App) LaunchWarfare(subject, id string) error {
 }
 
 type MinecraftChoices struct {
-	Profiles []minecraft.Profile `json:"profiles"`
-	Selected string              `json:"selected"`
+	Profiles  []minecraft.Profile `json:"profiles"`
+	Selected  string              `json:"selected"`
+	Persisted bool                `json:"persisted"`
+	Offline   bool                `json:"offline,omitempty"`
 }
 
 func minecraftKey(owner string) string {
@@ -172,12 +174,49 @@ func (a *App) minecraftChoices(ctx context.Context, owner string) (MinecraftChoi
 	if setting, _ := repository.NewSettingRepository().Get(minecraftKey(owner)); setting != nil {
 		saved = setting.Value
 	}
-	return MinecraftChoices{Profiles: profiles, Selected: chooseMinecraftProfile(profiles, saved)}, nil
+	selected := chooseMinecraftProfile(profiles, saved)
+	return MinecraftChoices{
+		Profiles:  profiles,
+		Selected:  selected,
+		Persisted: saved != "" && normalizeProfileID(saved) == selected,
+	}, nil
+}
+
+// offlineMinecraftChoices exposes the selected profile from a verified local
+// snapshot so the same Play action stays available during a confirmed Core
+// outage. Any reachable rejection keeps the live error instead.
+func (a *App) offlineMinecraftChoices() (MinecraftChoices, bool) {
+	if a.desktop == nil {
+		return MinecraftChoices{}, false
+	}
+	active, err := a.desktop.ActiveLogin()
+	if err != nil {
+		return MinecraftChoices{}, false
+	}
+	saved := normalizeProfileID(getSetting(minecraftKey(active.Subject)))
+	if len(saved) != 32 || strings.Trim(saved, "0123456789abcdef") != "" {
+		return MinecraftChoices{}, false
+	}
+	snap, err := a.loadOfflineSnapshot(active.Subject, saved)
+	if err != nil {
+		return MinecraftChoices{}, false
+	}
+	return MinecraftChoices{
+		Profiles:  []minecraft.Profile{{ID: snap.ProfileID, Name: snap.Name, Default: true}},
+		Selected:  snap.ProfileID,
+		Persisted: true,
+		Offline:   true,
+	}, true
 }
 
 func (a *App) MinecraftProfiles(owner string) (MinecraftChoices, error) {
 	choices, err := a.minecraftChoices(a.ctx, owner)
 	if err != nil {
+		if a.desktop != nil && a.desktop.ProbeCore(a.ctx) == session.Unreachable {
+			if cached, ok := a.offlineMinecraftChoices(); ok {
+				return cached, nil
+			}
+		}
 		return choices, err
 	}
 	// A remembered profile that is no longer active stops being selectable,
